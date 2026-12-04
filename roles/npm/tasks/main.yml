@@ -5,6 +5,5 @@
     name: "{{ item }}"
     global: true
   with_items:
-    - opencode-ai
     - '@openai/codex'
     - '@earendil-works/pi-coding-agent'

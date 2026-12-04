@@ -39,6 +39,8 @@
     - etc/ssl/certs
     - etc/ca-certificates
     - etc/fonts
+    - opt
+    - opt/antigravity-cli
 
 - name: Create protected synthetic root file mountpoints
   ansible.builtin.copy:

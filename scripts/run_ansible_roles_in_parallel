@@ -311,10 +311,14 @@ def spawn_ansible_role(role, args):
 
     if args.verbose > 0:
         print(f"{role} - Starting: {cmd}")
+    env = ANSIBLE_ENV.copy()
+    if args.check or args.diff:
+        env["ANSIBLE_DISPLAY_OK_HOSTS"] = "true"
+
     proc = Popen(  # pylint: disable=consider-using-with # noqa: S603
         cmd,
         cwd=REPO_DIR,
-        env=ANSIBLE_ENV,
+        env=env,
         stdout=PIPE,
         stderr=PIPE,
     )

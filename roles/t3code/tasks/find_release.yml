@@ -1,0 +1,22 @@
+- name: Get a page of T3 Code releases
+  uri:
+    url: "https://api.github.com/repos/pingdotgg/t3code/releases?per_page=100&page={{ t3code_release_page }}"
+  check_mode: false
+  register: t3code_release_response
+
+- name: Select the newest published stable release on the pinned major
+  set_fact:
+    t3code_release: >-
+      {{ t3code_release_response.json
+         | rejectattr('draft')
+         | rejectattr('prerelease')
+         | selectattr('tag_name', 'match', t3code_stable_tag_pattern)
+         | first | default({}) }}
+
+- name: Advance to the next release page
+  set_fact:
+    t3code_release_page: "{{ t3code_release_page | int + 1 }}"
+
+- name: Look past nightly builds and releases on other major versions
+  include_tasks: find_release.yml
+  when: not t3code_release and t3code_release_response.json | length == 100

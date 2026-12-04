@@ -547,6 +547,13 @@ expect_nested_bwrap_userns_net() {
     "$runner" bwrap --new-session --die-with-parent --ro-bind / / --unshare-user --unshare-pid --unshare-net -- true
 }
 
+expect_nested_bwrap_userns_net_uts() {
+    local runner="$1"
+    "$runner" bwrap --new-session --die-with-parent --ro-bind / / \
+        --unshare-user --unshare-pid --unshare-net --unshare-uts --hostname agentwrap-nested-test \
+        -- /usr/bin/bash -c '[[ $(uname -n) == agentwrap-nested-test ]]'
+}
+
 expect_nested_bwrap_userns_with_dev_proc() {
     local runner="$1"
     "$runner" bwrap --new-session --die-with-parent --ro-bind / / --proc /proc --dev /dev --unshare-user --unshare-pid -- true
@@ -945,6 +952,8 @@ run_security_checks() {
             expect_nested_bwrap_userns "$runner"
         run_check 'nested bubblewrap user/pid/net sandbox works' \
             expect_nested_bwrap_userns_net "$runner"
+        run_check 'nested bubblewrap user/pid/net/uts sandbox sets its hostname' \
+            expect_nested_bwrap_userns_net_uts "$runner"
         run_check 'nested bubblewrap user/pid sandbox with /proc+/dev works' \
             expect_nested_bwrap_userns_with_dev_proc "$runner"
         run_check 'nested bubblewrap user/pid/net sandbox with /proc+/dev works' \
@@ -952,6 +961,7 @@ run_security_checks() {
     else
         print_skip 'nested bubblewrap user/pid sandbox works (bwrap unavailable)'
         print_skip 'nested bubblewrap user/pid/net sandbox works (bwrap unavailable)'
+        print_skip 'nested bubblewrap user/pid/net/uts sandbox sets its hostname (bwrap unavailable)'
         print_skip 'nested bubblewrap user/pid sandbox with /proc+/dev works (bwrap unavailable)'
         print_skip 'nested bubblewrap user/pid/net sandbox with /proc+/dev works (bwrap unavailable)'
     fi

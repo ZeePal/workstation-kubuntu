@@ -1,0 +1,69 @@
+- name: Detect the Debian package architecture
+  command: dpkg --print-architecture
+  register: t3code_arch
+  changed_when: false
+  check_mode: false
+
+- name: Verify that T3 Code publishes a package for this architecture
+  assert:
+    that: t3code_arch.stdout in ['amd64', 'arm64']
+    fail_msg: "T3 Code does not provide a Debian package for {{ t3code_arch.stdout }}."
+
+- name: Start at the newest T3 Code releases
+  set_fact:
+    t3code_release_page: 1
+
+- name: Find the latest stable T3 Code release on the pinned major
+  include_tasks: find_release.yml
+
+- name: Verify that a stable release exists on the pinned major
+  assert:
+    that: t3code_release | length > 0
+    fail_msg: "No stable T3 Code {{ t3code_major_version }}.x release was found on GitHub."
+
+- name: Find the Debian package for this architecture
+  set_fact:
+    t3code_asset: >-
+      {{ t3code_release.assets | selectattr('name', 'equalto', t3code_package) | first | default({}) }}
+
+- name: Require a published SHA-256 digest for the package
+  assert:
+    that: (t3code_asset.digest | default('', true)) is match('^sha256:[0-9a-f]{64}$')
+    fail_msg: "GitHub did not provide {{ t3code_package }} with a SHA-256 digest."
+
+- name: Check whether the selected package is already verified in the cache
+  stat:
+    path: "{{ t3code_package_path }}"
+    checksum_algorithm: sha256
+  register: t3code_cached_package
+  when: ansible_check_mode
+
+- name: Report the selected T3 Code release
+  debug:
+    msg: >-
+      T3 Code {{ t3code_release.tag_name }} ({{ t3code_arch.stdout }}):
+      {% if not ansible_check_mode %}
+      ensure {{ t3code_package }} is downloaded, verified, and installed via apt.
+      {% elif t3code_cache_verified %}
+      reuse the verified package at {{ t3code_package_path }} and simulate installation via apt.
+      {% else %}
+      would download and verify {{ t3code_package }} at {{ t3code_package_path }}, then pass it to apt.
+      Apt cannot predict package changes without the verified .deb.
+      {% endif %}
+  changed_when: ansible_check_mode and not t3code_cache_verified
+  when: ansible_check_mode or ansible_diff_mode
+
+- name: Download the verified T3 Code desktop package
+  get_url:
+    url: "https://github.com/pingdotgg/t3code/releases/download/{{ t3code_release.tag_name }}/{{ t3code_package }}"
+    dest: "{{ t3code_package_path }}"
+    checksum: "{{ t3code_asset.digest }}"
+    owner: root
+    group: root
+    mode: '0644'
+  when: not ansible_check_mode
+
+- name: Install the T3 Code desktop package
+  apt:
+    deb: "{{ t3code_package_path }}"
+  when: not ansible_check_mode or t3code_cache_verified

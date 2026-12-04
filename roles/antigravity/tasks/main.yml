@@ -1,0 +1,66 @@
+- name: Detect Debian package architecture
+  ansible.builtin.command: dpkg --print-architecture
+  register: antigravity_arch
+  changed_when: false
+  check_mode: false
+
+- name: Require a supported Antigravity CLI architecture
+  ansible.builtin.assert:
+    that: antigravity_arch.stdout in antigravity_platform_paths
+    fail_msg: "Google does not publish Antigravity CLI for {{ antigravity_arch.stdout }} on Kubuntu."
+
+- name: Fetch Google's Antigravity CLI manifest
+  ansible.builtin.uri:
+    url: "{{ antigravity_manifest_base }}/linux_{{ antigravity_arch.stdout }}.json"
+    follow_redirects: none
+  register: antigravity_manifest
+  check_mode: false
+
+- name: Validate the Antigravity CLI release
+  vars:
+    antigravity_release: "{{ antigravity_manifest.json | default({}) }}"
+  ansible.builtin.assert:
+    that:
+      - (antigravity_release.version | default('')) is match(antigravity_version_pattern)
+      - (antigravity_release.sha512 | default('')) is match('^[0-9a-f]{128}\Z')
+      - (antigravity_release.url | default('')) is match(antigravity_archive_pattern)
+    fail_msg: >-
+      Google's manifest must advertise a stable Antigravity CLI {{ antigravity_major_version }}.x release
+      with a valid SHA-512 digest and official archive URL. Review the manifest before changing the pin.
+
+- name: Ensure the pinned Antigravity CLI release is installed
+  vars:
+    antigravity_release: "{{ antigravity_manifest.json }}"
+  block:
+    - name: Ensure the managed Antigravity CLI directory exists
+      ansible.builtin.file:
+        path: "{{ antigravity_install_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Check for the verified Antigravity CLI release
+      ansible.builtin.stat:
+        path: "{{ antigravity_versioned_binary }}"
+        get_checksum: false
+      register: antigravity_installed
+
+    - name: Stage and install the verified Antigravity CLI release
+      ansible.builtin.include_tasks: install.yml
+      when: not ansible_check_mode and not antigravity_installed.stat.exists
+
+    - name: Report the Antigravity CLI installation in check mode
+      ansible.builtin.debug:
+        msg: "Would download, verify, and install Antigravity CLI {{ antigravity_release.version }}."
+      changed_when: true
+      when: ansible_check_mode and not antigravity_installed.stat.exists
+
+    - name: Expose Antigravity CLI on PATH
+      ansible.builtin.file:
+        src: "{{ antigravity_versioned_binary }}"
+        path: /usr/local/bin/agy
+        state: link
+        owner: root
+        group: root
+      when: not ansible_check_mode or antigravity_installed.stat.exists

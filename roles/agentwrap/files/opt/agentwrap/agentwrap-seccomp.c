@@ -37,6 +37,8 @@ static const uint64_t BWRAP_CLONE_USER_PID =
     CLONE_NEWNS | CLONE_NEWUSER | CLONE_NEWPID;
 static const uint64_t BWRAP_CLONE_USER_PID_NET =
     CLONE_NEWNS | CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET;
+static const uint64_t AGY_CLONE_USER_PID_NET_UTS =
+    CLONE_NEWNS | CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET | CLONE_NEWUTS;
 
 static int allow_by_name(scmp_filter_ctx ctx, const char *syscall_name) {
   int syscall_nr = seccomp_syscall_resolve_name(syscall_name);
@@ -88,6 +90,8 @@ static int install_bwrap_nested_rules(scmp_filter_ctx ctx) {
   static const char *const extra_syscalls[] = {
       "mount",
       "pivot_root",
+      /* Antigravity sets its sandbox hostname; the kernel checks CAP_SYS_ADMIN in the UTS namespace's userns. */
+      "sethostname",
       "umount2",
   };
 
@@ -104,6 +108,11 @@ static int install_bwrap_nested_rules(scmp_filter_ctx ctx) {
   }
 
   if (allow_clone_with_namespace_mask(ctx, BWRAP_CLONE_USER_PID_NET) != 0) {
+    return -1;
+  }
+
+  /* Antigravity CLI 1.5.24 also asks for UTS isolation in its command sandbox. */
+  if (allow_clone_with_namespace_mask(ctx, AGY_CLONE_USER_PID_NET_UTS) != 0) {
     return -1;
   }
 

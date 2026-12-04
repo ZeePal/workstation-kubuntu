@@ -1,0 +1,34 @@
+- name: Create a private Antigravity CLI staging directory
+  ansible.builtin.tempfile:
+    state: directory
+  register: antigravity_staging
+
+- name: Install Antigravity CLI from the verified archive
+  block:
+    - name: Download the Antigravity CLI archive and verify its SHA-512 digest
+      ansible.builtin.get_url:
+        url: "{{ antigravity_release.url }}"
+        dest: "{{ antigravity_staging.path }}/cli.tar.gz"
+        checksum: "sha512:{{ antigravity_release.sha512 }}"
+        mode: '0600'
+
+    - name: Extract only the Antigravity CLI executable
+      ansible.builtin.unarchive:
+        src: "{{ antigravity_staging.path }}/cli.tar.gz"
+        dest: "{{ antigravity_staging.path }}"
+        remote_src: true
+        include: [antigravity]
+
+    - name: Install the root-owned Antigravity CLI executable
+      ansible.builtin.copy:
+        src: "{{ antigravity_staging.path }}/antigravity"
+        dest: "{{ antigravity_versioned_binary }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: '0755'
+  always:
+    - name: Remove the Antigravity CLI staging directory
+      ansible.builtin.file:
+        path: "{{ antigravity_staging.path }}"
+        state: absent
