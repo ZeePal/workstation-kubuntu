@@ -1,0 +1,54 @@
+- name: Create t3code repo parent folder
+  file:
+    state: directory
+    path: "{{ HOME }}/git/ZeePal/"
+    mode: ug=rwx,o=rx
+
+- name: Check if t3code repository already exists
+  stat:
+    path: "{{ t3code_repo_dir }}/.git"
+  check_mode: false
+  register: stat_t3code_repo
+
+- name: Shallow-clone ZeePal t3code fork
+  git:
+    repo: "{{ t3code_repo_https_url }}"
+    dest: "{{ t3code_repo_dir }}"
+    version: "{{ t3code_repo_branch }}"
+    depth: 1
+    single_branch: true
+    clone: true
+    update: false
+  when: not stat_t3code_repo.stat.exists
+
+- name: Get t3code origin URL
+  command:
+    argv:
+      - git
+      - -C
+      - "{{ t3code_repo_dir }}"
+      - remote
+      - get-url
+      - origin
+  register: t3code_origin_url
+  changed_when: false
+  check_mode: false
+  when:
+    - lookup('ansible.builtin.env', 'ZP_WORKSTATION') != 'work'
+    - stat_t3code_repo.stat.exists or not ansible_check_mode
+
+- name: Switch t3code origin to SSH
+  command:
+    argv:
+      - git
+      - -C
+      - "{{ t3code_repo_dir }}"
+      - remote
+      - set-url
+      - origin
+      - "{{ t3code_repo_ssh_url }}"
+  changed_when: true
+  when:
+    - lookup('ansible.builtin.env', 'ZP_WORKSTATION') != 'work'
+    - stat_t3code_repo.stat.exists or not ansible_check_mode
+    - t3code_origin_url.stdout != t3code_repo_ssh_url

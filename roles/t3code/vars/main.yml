@@ -1,8 +1,12 @@
-# Package name and SHA-256 metadata verified against v0.1.13:
-# https://github.com/pingdotgg/t3code/releases/tag/v0.1.13
-t3code_major_version: '0'
-t3code_stable_tag_pattern: '^v{{ t3code_major_version }}\.[0-9]+\.[0-9]+$'
-t3code_package: "T3-Code-{{ t3code_release.tag_name[1:] }}-{{ t3code_arch.stdout }}.deb"
-t3code_package_path: "/var/cache/apt/archives/{{ t3code_package }}"
-t3code_cache_verified: >-
-  {{ ('sha256:' ~ (t3code_cached_package.stat.checksum | default(''))) == t3code_asset.digest }}
+t3code_repo_https_url: https://github.com/ZeePal/t3code.git
+t3code_repo_ssh_url: git@github.com:ZeePal/t3code.git
+t3code_repo_branch: custom/stable
+t3code_version_suffix: zeepal
+t3code_repo_dir: "{{ HOME }}/git/ZeePal/t3code"
+t3code_build_output_dir: "{{ t3code_repo_dir }}/release"
+t3code_build_stamp_path: /var/lib/t3code-source.sha256
+t3code_arch_map:
+  amd64: x64
+  arm64: arm64
+t3code_user_env:
+  PATH: "{{ HOME }}/.cargo/bin:{{ HOME }}/.npm-global/bin:{{ lookup('ansible.builtin.env', 'PATH') }}"

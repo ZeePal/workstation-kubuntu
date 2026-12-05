@@ -4,66 +4,129 @@
   changed_when: false
   check_mode: false
 
-- name: Verify that T3 Code publishes a package for this architecture
+- name: Verify that T3 Code supports building for this architecture
   assert:
-    that: t3code_arch.stdout in ['amd64', 'arm64']
-    fail_msg: "T3 Code does not provide a Debian package for {{ t3code_arch.stdout }}."
+    that: t3code_arch.stdout in t3code_arch_map
+    fail_msg: "T3 Code does not support Linux Debian builds for {{ t3code_arch.stdout }}."
 
-- name: Start at the newest T3 Code releases
-  set_fact:
-    t3code_release_page: 1
+- name: Ensure the ZeePal t3code fork checkout is present
+  import_tasks: repo.yml
+  become: true
+  become_user: "{{ USER }}"
 
-- name: Find the latest stable T3 Code release on the pinned major
-  include_tasks: find_release.yml
+- name: Check if the t3code Debian package is installed
+  command: dpkg-query -W -f='${Status}\n' t3code
+  register: t3code_dpkg_status
+  changed_when: false
+  failed_when: false
+  check_mode: false
 
-- name: Verify that a stable release exists on the pinned major
-  assert:
-    that: t3code_release | length > 0
-    fail_msg: "No stable T3 Code {{ t3code_major_version }}.x release was found on GitHub."
+- name: Resolve T3 Code fork build version
+  shell: |
+    set -euo pipefail
+    raw="$(
+      git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*' 2>/dev/null \
+        || git describe --tags --abbrev=0 --match 'v*' --exclude '*-nightly*' --exclude '*-preview*' 2>/dev/null \
+        || jq -r '.version' apps/desktop/package.json
+    )"
+    base="${raw#v}"
+    base="${base%-{{ t3code_version_suffix }}}"
+    printf '%s-%s\n' "$base" "{{ t3code_version_suffix }}"
+  args:
+    chdir: "{{ t3code_repo_dir }}"
+    executable: /bin/bash
+  become: true
+  become_user: "{{ USER }}"
+  register: t3code_build_version
+  changed_when: false
+  check_mode: false
+  when: stat_t3code_repo.stat.exists or not ansible_check_mode
 
-- name: Find the Debian package for this architecture
-  set_fact:
-    t3code_asset: >-
-      {{ t3code_release.assets | selectattr('name', 'equalto', t3code_package) | first | default({}) }}
+- name: Compute T3 Code source tree fingerprint
+  shell: |
+    set -euo pipefail
+    {
+      printf 'version:%s\n' "{{ t3code_build_version.stdout }}"
+      git rev-parse HEAD
+      git status --porcelain=v1 -z | tr '\0' '\n'
+      git diff HEAD --binary
+      git ls-files --others --exclude-standard -z | sort -z | xargs -0 -r sha256sum
+    } | sha256sum | awk '{print $1}'
+  args:
+    chdir: "{{ t3code_repo_dir }}"
+    executable: /bin/bash
+  become: true
+  become_user: "{{ USER }}"
+  register: t3code_source_fingerprint
+  changed_when: false
+  check_mode: false
+  when: stat_t3code_repo.stat.exists or not ansible_check_mode
 
-- name: Require a published SHA-256 digest for the package
-  assert:
-    that: (t3code_asset.digest | default('', true)) is match('^sha256:[0-9a-f]{64}$')
-    fail_msg: "GitHub did not provide {{ t3code_package }} with a SHA-256 digest."
-
-- name: Check whether the selected package is already verified in the cache
+- name: Check for the installed T3 Code source fingerprint stamp
   stat:
-    path: "{{ t3code_package_path }}"
-    checksum_algorithm: sha256
-  register: t3code_cached_package
-  when: ansible_check_mode
+    path: "{{ t3code_build_stamp_path }}"
+  check_mode: false
+  register: t3code_build_stamp
 
-- name: Report the selected T3 Code release
+- name: Read the installed T3 Code source fingerprint stamp
+  slurp:
+    path: "{{ t3code_build_stamp_path }}"
+  check_mode: false
+  register: t3code_build_stamp_content
+  when: t3code_build_stamp.stat.exists
+
+- name: Determine whether T3 Code needs to be built and installed
+  set_fact:
+    t3code_needs_build: >-
+      {{
+        (not stat_t3code_repo.stat.exists and ansible_check_mode)
+        or (t3code_dpkg_status.rc != 0)
+        or (t3code_dpkg_status.stdout != 'install ok installed')
+        or (not t3code_build_stamp.stat.exists)
+        or (
+          (t3code_source_fingerprint.stdout | default(''))
+          != (t3code_build_stamp_content.content | b64decode | trim)
+        )
+      }}
+
+- name: Report planned T3 Code build and installation in check mode
   debug:
     msg: >-
-      T3 Code {{ t3code_release.tag_name }} ({{ t3code_arch.stdout }}):
-      {% if not ansible_check_mode %}
-      ensure {{ t3code_package }} is downloaded, verified, and installed via apt.
-      {% elif t3code_cache_verified %}
-      reuse the verified package at {{ t3code_package_path }} and simulate installation via apt.
-      {% else %}
-      would download and verify {{ t3code_package }} at {{ t3code_package_path }}, then pass it to apt.
-      Apt cannot predict package changes without the verified .deb.
-      {% endif %}
-  changed_when: ansible_check_mode and not t3code_cache_verified
-  when: ansible_check_mode or ansible_diff_mode
+      Would build and install T3 Code
+      {{ t3code_build_version.stdout | default('from ' ~ t3code_repo_branch) }}
+      ({{ t3code_arch.stdout }}) from {{ t3code_repo_dir }}.
+  changed_when: true
+  when: ansible_check_mode and t3code_needs_build
 
-- name: Download the verified T3 Code desktop package
-  get_url:
-    url: "https://github.com/pingdotgg/t3code/releases/download/{{ t3code_release.tag_name }}/{{ t3code_package }}"
-    dest: "{{ t3code_package_path }}"
-    checksum: "{{ t3code_asset.digest }}"
+- name: Build T3 Code Debian package as the workstation user
+  include_tasks:
+    file: build.yml
+    apply:
+      become: true
+      become_user: "{{ USER }}"
+  when: t3code_needs_build and not ansible_check_mode
+
+# apt module skips local .deb installation when the version matches the installed package.
+- name: Install the built T3 Code Debian package  # noqa: command-instead-of-module
+  command:
+    argv:
+      - apt-get
+      - install
+      - -y
+      - --reinstall
+      - --allow-downgrades
+      - --
+      - "{{ t3code_built_debs.files[0].path }}"
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+  changed_when: true
+  when: t3code_needs_build and not ansible_check_mode
+
+- name: Record the installed T3 Code source fingerprint
+  copy:
+    content: "{{ t3code_source_fingerprint.stdout }}\n"
+    dest: "{{ t3code_build_stamp_path }}"
     owner: root
     group: root
     mode: '0644'
-  when: not ansible_check_mode
-
-- name: Install the T3 Code desktop package
-  apt:
-    deb: "{{ t3code_package_path }}"
-  when: not ansible_check_mode or t3code_cache_verified
+  when: t3code_needs_build and not ansible_check_mode

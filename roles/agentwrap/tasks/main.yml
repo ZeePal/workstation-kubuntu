@@ -40,7 +40,7 @@
     - etc/ca-certificates
     - etc/fonts
     - opt
-    - opt/antigravity-cli
+    - opt/T3 Code (Beta)
 
 - name: Create protected synthetic root file mountpoints
   ansible.builtin.copy:

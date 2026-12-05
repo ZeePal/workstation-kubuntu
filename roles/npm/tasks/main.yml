@@ -7,3 +7,5 @@
   with_items:
     - '@openai/codex'
     - '@earendil-works/pi-coding-agent'
+    - vite-plus
+    - pnpm

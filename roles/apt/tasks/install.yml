@@ -108,6 +108,14 @@
       - hyperfine
       - libseccomp-dev
       - cloc
+      - build-essential
+      - libsecret-1-dev
+      - pkg-config
+      - imagemagick
+      - libgtk-3-0t64
+      - libnss3
+      - libasound2t64
+      - libgbm1
 
       # KDE Notification Language Support
       - gimp-help-en

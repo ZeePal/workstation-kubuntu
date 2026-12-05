@@ -1,0 +1,60 @@
+- name: Ensure T3 Code build output directory exists
+  file:
+    path: "{{ t3code_build_output_dir }}"
+    state: directory
+    mode: '0755'
+
+- name: Find stale T3 Code Debian packages in build output
+  find:
+    paths: "{{ t3code_build_output_dir }}"
+    patterns: "T3-Code-*-{{ t3code_arch.stdout }}.deb"
+  register: t3code_stale_debs
+
+- name: Remove stale T3 Code Debian packages from build output
+  file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ t3code_stale_debs.files }}"
+
+- name: Install T3 Code workspace dependencies
+  command:
+    argv:
+      - vp
+      - install
+      - --frozen-lockfile
+    chdir: "{{ t3code_repo_dir }}"
+  environment: "{{ t3code_user_env }}"
+  changed_when: false
+
+- name: Build T3 Code Debian package from local fork
+  command:
+    argv:
+      - vp
+      - run
+      - dist:desktop:artifact
+      - --platform
+      - linux
+      - --target
+      - deb
+      - --arch
+      - "{{ t3code_arch_map[t3code_arch.stdout] }}"
+      - --build-version
+      - "{{ t3code_build_version.stdout }}"
+      - --output-dir
+      - "{{ t3code_build_output_dir }}"
+    chdir: "{{ t3code_repo_dir }}"
+  environment: "{{ t3code_user_env }}"
+  changed_when: true
+
+- name: Locate built T3 Code Debian package
+  find:
+    paths: "{{ t3code_build_output_dir }}"
+    patterns: "T3-Code-*-{{ t3code_arch.stdout }}.deb"
+  register: t3code_built_debs
+
+- name: Verify that exactly one T3 Code Debian package was built
+  assert:
+    that: t3code_built_debs.files | length == 1
+    fail_msg: >-
+      Expected exactly one T3-Code-*-{{ t3code_arch.stdout }}.deb in
+      {{ t3code_build_output_dir }}, found {{ t3code_built_debs.files | length }}.

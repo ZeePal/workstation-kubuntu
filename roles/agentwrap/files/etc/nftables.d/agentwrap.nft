@@ -37,6 +37,7 @@ table inet filter {
         type inet_service
         elements = {
             53,
+            4100,  # t3code mcp
         }
     }
 
