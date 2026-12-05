@@ -1,0 +1,13 @@
+- name: "Download {{ key_name }} apt repository key"
+  get_url:
+    url: "{{ key_url }}"
+    dest: "/etc/apt/keyrings/{{ key_name }}.asc"
+    owner: root
+    group: root
+    mode: u=rw,go=r
+
+- name: "Verify {{ key_name }} apt repository key fingerprint"
+  command: "gpg --show-keys --with-colons /etc/apt/keyrings/{{ key_name }}.asc"
+  register: _apt_key_fingerprint_check
+  changed_when: false
+  failed_when: "'fpr:::::::::' ~ key_fingerprint ~ ':' not in _apt_key_fingerprint_check.stdout"

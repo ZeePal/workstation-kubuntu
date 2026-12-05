@@ -1,19 +1,26 @@
-# Preventing chrome from trying to manage the apt repo config for its self
-- name: Create empty google-chrome config if missing
+# Preventing chrome from trying to manage the apt repo config for itself
+- name: Disable Google Chrome repo auto-configuration
   copy:
     dest: /etc/default/google-chrome
     owner: root
     group: root
     mode: u=rw,go=r
-    force: false
-    content: ""
+    content: |
+      repo_add_once="false"
+      repo_reenable_on_distupgrade="false"
 
 - name: Install the Google Chrome apt repository key
-  apt_key:
-    state: present
-    keyring: /etc/apt/keyrings/google-chrome.gpg
-    id: EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796
-    url: https://dl.google.com/linux/linux_signing_key.pub
+  include_tasks: _install_key.yml
+  vars:
+    key_name: google-chrome
+    key_url: https://dl.google.com/linux/linux_signing_key.pub
+    key_fingerprint: EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796
+
+- name: Remove legacy Google Chrome apt list
+  file:
+    path: /etc/apt/sources.list.d/google-chrome.list
+    state: absent
+  notify: Refresh apt
 
 - name: Install restrictions for Google Chrome apt repo
   copy:
@@ -27,9 +34,13 @@
       Pin-Priority: 100
 
 - name: Install the Google Chrome apt repository
-  apt_repository:
+  deb822_repository:
+    name: google-chrome
     state: present
-    repo: deb [arch=amd64 signed-by=/etc/apt/keyrings/google-chrome.gpg] http://dl.google.com/linux/chrome/deb/ stable main
-    filename: google-chrome # As chrome manages its own repo list
-    update_cache: false
+    types: [deb]
+    uris: https://dl.google.com/linux/chrome/deb/
+    suites: [stable]
+    components: [main]
+    architectures: [amd64]
+    signed_by: /etc/apt/keyrings/google-chrome.asc
   notify: Refresh apt

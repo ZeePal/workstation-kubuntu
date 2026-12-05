@@ -1,10 +1,15 @@
 - name: Install the Signal apt repository key
-  apt_key:
-    state: present
-    keyring: /etc/apt/keyrings/signal.gpg
-    id: DBA36B5181D0C816F630E889D980A17457F6FB06
-    url: https://updates.signal.org/desktop/apt/keys.asc
+  include_tasks: _install_key.yml
+  vars:
+    key_name: signal
+    key_url: https://updates.signal.org/desktop/apt/keys.asc
+    key_fingerprint: DBA36B5181D0C816F630E889D980A17457F6FB06
 
+- name: Remove legacy Signal apt list
+  file:
+    path: /etc/apt/sources.list.d/signal.list
+    state: absent
+  notify: Refresh apt
 
 - name: Install restrictions for Signal apt repo
   copy:
@@ -17,11 +22,14 @@
       Pin: origin updates.signal.org
       Pin-Priority: 100
 
-
 - name: Install the Signal apt repository
-  apt_repository:
+  deb822_repository:
+    name: signal
     state: present
-    repo: deb [arch=amd64 signed-by=/etc/apt/keyrings/signal.gpg] https://updates.signal.org/desktop/apt xenial main
-    filename: signal
-    update_cache: no
+    types: [deb]
+    uris: https://updates.signal.org/desktop/apt
+    suites: [xenial]
+    components: [main]
+    architectures: [amd64]
+    signed_by: /etc/apt/keyrings/signal.asc
   notify: Refresh apt

@@ -1,9 +1,15 @@
 - name: Install the Hashicorp apt key
-  apt_key:
-    state: present
-    keyring: /etc/apt/keyrings/hashicorp.gpg
-    id: 798AEC654E5C15428C8E42EEAA16FCBCA621E701
-    url: https://apt.releases.hashicorp.com/gpg
+  include_tasks: _install_key.yml
+  vars:
+    key_name: hashicorp
+    key_url: https://apt.releases.hashicorp.com/gpg
+    key_fingerprint: D55C0D1AC78A8D8126CB631CFC9CA96ACA026560
+
+- name: Remove legacy Hashicorp apt list
+  file:
+    path: /etc/apt/sources.list.d/hashicorp.list
+    state: absent
+  notify: Refresh apt
 
 - name: Install restrictions for Hashicorp apt repo
   copy:
@@ -17,9 +23,13 @@
       Pin-Priority: 100
 
 - name: Install the Hashicorp apt repository
-  apt_repository:
+  deb822_repository:
+    name: hashicorp
     state: present
-    repo: deb [arch=amd64 signed-by=/etc/apt/keyrings/hashicorp.gpg] https://apt.releases.hashicorp.com jammy main
-    filename: hashicorp
-    update_cache: false
+    types: [deb]
+    uris: https://apt.releases.hashicorp.com
+    suites: [jammy]
+    components: [main]
+    architectures: [amd64]
+    signed_by: /etc/apt/keyrings/hashicorp.asc
   notify: Refresh apt

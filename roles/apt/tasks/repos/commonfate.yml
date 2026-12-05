@@ -1,9 +1,15 @@
 - name: Install the CommonFate apt key
-  apt_key:
-    state: present
-    keyring: /etc/apt/keyrings/commonfate.gpg
-    id: 783A4D1A30574D2ABED049DDDE9D631D2D1DC944
-    url: https://apt.releases.commonfate.io/gpg
+  include_tasks: _install_key.yml
+  vars:
+    key_name: commonfate
+    key_url: https://apt.releases.commonfate.io/gpg
+    key_fingerprint: 783A4D1A30574D2ABED049DDDE9D631D2D1DC944
+
+- name: Remove legacy CommonFate apt list
+  file:
+    path: /etc/apt/sources.list.d/commonfate.list
+    state: absent
+  notify: Refresh apt
 
 - name: Install restrictions for CommonFate apt repo
   copy:
@@ -17,9 +23,13 @@
       Pin-Priority: 600
 
 - name: Install the CommonFate apt repository
-  apt_repository:
+  deb822_repository:
+    name: commonfate
     state: present
-    repo: deb [arch=amd64 signed-by=/etc/apt/keyrings/commonfate.gpg] https://apt.releases.commonfate.io stable main
-    filename: commonfate
-    update_cache: false
+    types: [deb]
+    uris: https://apt.releases.commonfate.io
+    suites: [stable]
+    components: [main]
+    architectures: [amd64]
+    signed_by: /etc/apt/keyrings/commonfate.asc
   notify: Refresh apt

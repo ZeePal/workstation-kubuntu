@@ -1,9 +1,15 @@
 - name: Install the Google Cloud apt repository key
-  apt_key:
-    state: present
-    keyring: /etc/apt/keyrings/google-cloud.gpg
-    id: 35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3
-    url: https://packages.cloud.google.com/apt/doc/apt-key.gpg
+  include_tasks: _install_key.yml
+  vars:
+    key_name: google-cloud
+    key_url: https://packages.cloud.google.com/apt/doc/apt-key.gpg
+    key_fingerprint: 35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3
+
+- name: Remove legacy Google Cloud apt list
+  file:
+    path: /etc/apt/sources.list.d/google-cloud.list
+    state: absent
+  notify: Refresh apt
 
 - name: Install restrictions for Google Cloud apt repo
   copy:
@@ -17,9 +23,13 @@
       Pin-Priority: 100
 
 - name: Install the Google Cloud apt repository
-  apt_repository:
+  deb822_repository:
+    name: google-cloud
     state: present
-    repo: deb [arch=amd64 signed-by=/etc/apt/keyrings/google-cloud.gpg] http://packages.cloud.google.com/apt cloud-sdk main
-    filename: google-cloud
-    update_cache: false
+    types: [deb]
+    uris: https://packages.cloud.google.com/apt
+    suites: [cloud-sdk]
+    components: [main]
+    architectures: [amd64]
+    signed_by: /etc/apt/keyrings/google-cloud.asc
   notify: Refresh apt

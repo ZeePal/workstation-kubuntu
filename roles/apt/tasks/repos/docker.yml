@@ -1,9 +1,15 @@
 - name: Install the Docker apt key
-  apt_key:
-    state: present
-    keyring: /etc/apt/keyrings/docker.gpg
-    id: 9DC858229FC7DD38854AE2D88D81803C0EBFCD88
-    url: https://download.docker.com/linux/ubuntu/gpg
+  include_tasks: _install_key.yml
+  vars:
+    key_name: docker
+    key_url: https://download.docker.com/linux/ubuntu/gpg
+    key_fingerprint: 9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+
+- name: Remove legacy Docker apt list
+  file:
+    path: /etc/apt/sources.list.d/docker.list
+    state: absent
+  notify: Refresh apt
 
 - name: Install restrictions for Docker apt repo
   copy:
@@ -17,9 +23,13 @@
       Pin-Priority: 100
 
 - name: Install the Docker apt repository
-  apt_repository:
+  deb822_repository:
+    name: docker
     state: present
-    repo: deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu jammy stable
-    filename: docker
-    update_cache: false
+    types: [deb]
+    uris: https://download.docker.com/linux/ubuntu
+    suites: [jammy]
+    components: [stable]
+    architectures: [amd64]
+    signed_by: /etc/apt/keyrings/docker.asc
   notify: Refresh apt
