@@ -1,7 +1,7 @@
 VM_NAME ?= test-workstation-kubuntu
 VM_FOLDER ?= $(PWD)/vm
 VM_DISK ?= $(VM_FOLDER)/$(VM_NAME).root
-VM_ISO ?= $(HOME)/Downloads/ubuntu-24.04.4-live-server-amd64.iso
+VM_ISO ?= $(HOME)/Downloads/ubuntu-24.04.5-live-server-amd64.iso
 
 
 .PHONY: start-test # ~23min to run
@@ -14,7 +14,7 @@ start-test: $(VM_FOLDER)/$(VM_NAME)/$(VM_NAME).vbox
 	VBoxManage startvm "$(VM_NAME)"
 
 
-.PHONY: build-vm # ~12m to run
+.PHONY: build-vm # ~16m to run
 build-vm: $(VM_FOLDER)/$(VM_NAME)/$(VM_NAME).vbox
 $(VM_FOLDER)/$(VM_NAME)/$(VM_NAME).vbox:
 	mkdir -p "$(VM_FOLDER)/output"

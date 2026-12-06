@@ -2,3 +2,10 @@
   apt:
     upgrade: safe
     cache_valid_time: 43200 # 12 hours
+
+# Ubuntu's virtualbox-guest-utils upgrade stops the service without restarting it, breaking VBoxManage guestcontrol.
+- name: ZP_TEST_MODE - ensure virtualbox-guest-utils stays running after apt upgrade
+  ansible.builtin.systemd_service:
+    name: virtualbox-guest-utils.service
+    state: started
+  when: lookup('ansible.builtin.env', 'ZP_TEST_MODE') == 'true'

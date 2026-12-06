@@ -12,17 +12,19 @@
         |sed -r 's/^.*(-----BEGIN PGP PUBLIC KEY BLOCK-----)/\1/;s/(-----END PGP PUBLIC KEY BLOCK-----).*$/\1/' > /opt/aws/cli/awscli.gpg.asc
     creates: /opt/aws/cli/awscli.gpg.asc
 
-- name: Get AWS cli gpg key hash
-  stat:
-    path: /opt/aws/cli/awscli.gpg.asc
-    get_checksum: true
-    checksum_algorithm: sha512
-  register: awscli_gpg_key_hash
+- name: Get AWS cli gpg key fingerprint
+  check_mode: false
+  changed_when: false
+  shell:
+    cmd: |
+      gpg --show-keys --with-colons /opt/aws/cli/awscli.gpg.asc | awk -F: '$1 == "fpr" { print $10 }'
+  register: awscli_gpg_key_fpr
 
-- name: Verify AWS cli gpg key hash
-  when: awscli_gpg_key_hash.stat.checksum != 'e79ae0aa2c78bd33938820109026c42b8f803e74b1db0645555fe1e3ab0019051a539d3b69727f508a7341cf028e38709adbcfa4214a8ac0a79a24fc5e194c3a'
+- name: Verify AWS cli gpg key fingerprint
+  # Pin the RSA-4096 fingerprint rather than raw .asc hash so annual expiry extensions don't break verification
+  when: awscli_gpg_key_fpr.stdout_lines != ['FB5DB77FD5C118B80511ADA8A6310ACC4672475C']
   fail:
-    msg: AWS cli gpg key hash doesnt match the expected hash
+    msg: "AWS cli gpg key fingerprint ({{ awscli_gpg_key_fpr.stdout_lines }}) doesn't match expected FB5DB77FD5C118B80511ADA8A6310ACC4672475C"
 
 - name: Build AWS cli gpg keyring
   command:
