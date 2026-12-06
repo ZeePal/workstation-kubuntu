@@ -1,0 +1,65 @@
+schema_version: 1
+description: "workstation-kubuntu VirtualBox test runner"
+
+workspace:
+  required: true
+  allow_prefixes:
+    - "~/git/ZeePal/workstation-kubuntu"
+
+environment:
+  set:
+    VM_NAME: "test-workstation-kubuntu"
+
+tools:
+  vm_start_full_test:
+    description: "Clear test logs, restore post-build snapshot, and start the test VM"
+    script: vm_start_full_test.sh
+    timeout_seconds: 120
+    args:
+      headless:
+        type: boolean
+        description: "Start VM headless without a GUI window"
+        default: true
+        flag: "--headless"
+
+  vm_start:
+    description: "Start the test VM without restoring the post-build snapshot"
+    script: vm_start.sh
+    timeout_seconds: 60
+    args:
+      headless:
+        type: boolean
+        description: "Start VM headless without a GUI window"
+        default: true
+        flag: "--headless"
+
+  vm_rerun:
+    description: "Async sync repo into live test VM and rerun ./install for all or selected roles (logs to tests/vm/output/rerun.{log,err,exit})"
+    script: vm_rerun.sh
+    timeout_seconds: 30
+    args:
+      roles:
+        type: array
+        description: "Optional list of role names to run (omit to run all roles)"
+        flag: "--role"
+        repeat_flag: true
+        max_items: 50
+        items:
+          type: string
+          pattern: '^[a-zA-Z0-9][a-zA-Z0-9_-]*$'
+          max_len: 64
+      check_diff:
+        type: boolean
+        description: "Run ./install -cd (Ansible check + diff mode, no changes applied)"
+        default: false
+        flag: "--check-diff"
+
+  vm_status:
+    description: "Report VirtualBox state for the test VM"
+    script: vm_status.sh
+    timeout_seconds: 15
+
+  vm_poweroff:
+    description: "Power off the test VM if running"
+    script: vm_poweroff.sh
+    timeout_seconds: 30

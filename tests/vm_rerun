@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export ZP_TEST_MODE=true
+export HOME="${HOME:-/home/zptest}"
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${HOME}/.cargo/bin:${HOME}/.local/bin"
+
+readonly REPO="/mnt/workstation-kubuntu"
+readonly GIT_FOLDER="${HOME}/git/ZeePal"
+readonly DEST="${GIT_FOLDER}/workstation-kubuntu"
+readonly OUTPUT_DIR="/mnt/output"
+readonly LOG_FILE="${OUTPUT_DIR}/rerun.log"
+readonly ERR_FILE="${OUTPUT_DIR}/rerun.err"
+readonly EXIT_FILE="${OUTPUT_DIR}/rerun.exit"
+
+CHECK_DIFF=false
+ROLES=()
+
+write_exit_status() {
+    local rc=$?
+    if [[ -d "$OUTPUT_DIR" ]]; then
+        if [[ "$rc" -ne 0 ]]; then
+            echo "ERROR: ./tests/vm_rerun failed (exit=${rc})" > "$ERR_FILE"
+        fi
+        printf '%s\n' "$rc" > "${EXIT_FILE}.tmp"
+        mv -f "${EXIT_FILE}.tmp" "$EXIT_FILE"
+    fi
+}
+
+parse_args() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --check-diff)
+                CHECK_DIFF=true
+                shift
+                ;;
+            --)
+                shift
+                while [[ $# -gt 0 ]]; do
+                    ROLES+=("$1")
+                    shift
+                done
+                ;;
+            -*)
+                echo "ERROR: unknown argument '$1'" >&2
+                exit 1
+                ;;
+            *)
+                ROLES+=("$1")
+                shift
+                ;;
+        esac
+    done
+
+    local role
+    for role in "${ROLES[@]}"; do
+        if [[ ! "$role" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$ ]]; then
+            echo "ERROR: invalid role name '$role'" >&2
+            exit 1
+        fi
+    done
+}
+
+check_prereqs() {
+    local cmd
+    for cmd in rsync ansible sudo; do
+        if ! command -v "$cmd" >/dev/null 2>&1; then
+            echo "ERROR: '$cmd' not found; run vm_start_full_test first to bootstrap the VM" >&2
+            exit 1
+        fi
+    done
+    if [[ ! -d "$REPO" ]]; then
+        echo "ERROR: shared folder '$REPO' is not mounted" >&2
+        exit 1
+    fi
+}
+
+sync_repo() {
+    mkdir -p "$GIT_FOLDER"
+    # Match tests/bootstrap_install: exclude gitignored files (notably tests/vm disk image).
+    rsync -a --delete \
+        --filter="dir-merge,- .gitignore" \
+        "${REPO}/" "${DEST}/"
+}
+
+main() {
+    if [[ ! -d "$OUTPUT_DIR" ]]; then
+        echo "ERROR: output folder '${OUTPUT_DIR}' is not mounted" >&2
+        exit 1
+    fi
+
+    # Redirect all output to LOG_FILE (guestcontrol start detaches stdio immediately).
+    exec >"$LOG_FILE" 2>&1
+    trap write_exit_status EXIT
+
+    parse_args "$@"
+    check_prereqs
+
+    echo "Syncing ${REPO} -> ${DEST}..."
+    sync_repo
+
+    local install_args=()
+    if [[ "$CHECK_DIFF" == true ]]; then
+        install_args+=("-cd")
+    fi
+
+    local role
+    for role in "${ROLES[@]}"; do
+        if [[ ! -d "${DEST}/roles/${role}" ]]; then
+            echo "ERROR: role '${role}' not found in ${DEST}/roles" >&2
+            exit 1
+        fi
+        install_args+=("$role")
+    done
+
+    echo "Running ./install ${install_args[*]:-(all roles)}..."
+    cd "$DEST"
+    # Allocate a PTY so sudo -v's tty-scoped ticket persists into ./install's sudo call.
+    local quoted_args=""
+    if [[ ${#install_args[@]} -gt 0 ]]; then
+        printf -v quoted_args ' %q' "${install_args[@]}"
+    fi
+    script -q -e -c "printf '%s\n' test | sudo -S -v >/dev/null && ./install${quoted_args}" /dev/null
+}
+
+main "$@"
