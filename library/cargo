@@ -1,4 +1,5 @@
 #!/usr/bin/python3
+import os
 import re
 from typing import Any
 
@@ -13,6 +14,10 @@ def get_installed_packages(run, bin_path):
 
 
 def install_packages(run, bin_path, packages):
+    binstall_path = os.path.expanduser("~/.cargo/bin/cargo-binstall")
+    if os.path.exists(binstall_path):
+        # Prefer prebuilt binaries via cargo-binstall (falls back to cargo install --locked automatically)
+        return run([bin_path, "binstall", "--no-confirm", "--locked"] + packages, check_rc=True)
     return run([bin_path, "install", "--locked"] + packages, check_rc=True)
 
 

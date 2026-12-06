@@ -1,3 +1,8 @@
+- name: Install cargo-binstall
+  shell: curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash
+  args:
+    creates: "{{ HOME }}/.cargo/bin/cargo-binstall"
+
 - name: Install Cargo packages
   cargo:
     name:

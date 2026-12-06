@@ -4,7 +4,7 @@ VM_DISK ?= $(VM_FOLDER)/$(VM_NAME).root
 VM_ISO ?= $(HOME)/Downloads/ubuntu-24.04.5-live-server-amd64.iso
 
 
-.PHONY: start-test # ~23min to run
+.PHONY: start-test # ~41min to run
 start-test: $(VM_FOLDER)/$(VM_NAME)/$(VM_NAME).vbox
 	VBoxManage controlvm "$(VM_NAME)" poweroff || true
 	rm -rf "$(VM_FOLDER)/output"
