@@ -1,0 +1,34 @@
+- name: Create pinhole-mcp repo parent folder
+  file:
+    state: directory
+    path: "{{ HOME }}/git/ZeePal/"
+    mode: ug=wrx,o=rx
+
+- name: Check if pinhole-mcp repository already exists
+  stat:
+    path: "{{ HOME }}/git/ZeePal/pinhole-mcp/.git"
+  register: stat_pinhole_mcp_repo
+
+- name: Clone pinhole-mcp repository
+  git:
+    repo: https://github.com/ZeePal/pinhole-mcp.git
+    dest: "{{ HOME }}/git/ZeePal/pinhole-mcp"
+    clone: true
+    update: false
+  when: not stat_pinhole_mcp_repo.stat.exists
+
+- name: Get pinhole-mcp origin URL
+  command: git -C "{{ HOME }}/git/ZeePal/pinhole-mcp" remote get-url origin
+  register: pinhole_mcp_origin_url
+  changed_when: false
+  when: lookup('ansible.builtin.env', 'ZP_WORKSTATION') != 'work'
+
+- name: Switch pinhole-mcp origin to SSH
+  command: git -C "{{ HOME }}/git/ZeePal/pinhole-mcp" remote set-url origin git@github.com:ZeePal/pinhole-mcp.git
+  changed_when: true
+  when: lookup('ansible.builtin.env', 'ZP_WORKSTATION') != 'work' and pinhole_mcp_origin_url.stdout != 'git@github.com:ZeePal/pinhole-mcp.git'
+
+- name: Install pinhole-mcp
+  command: "{{ HOME }}/.cargo/bin/cargo install --locked --path {{ HOME }}/git/ZeePal/pinhole-mcp"
+  args:
+    creates: "{{ HOME }}/.cargo/bin/pinhole-mcp"

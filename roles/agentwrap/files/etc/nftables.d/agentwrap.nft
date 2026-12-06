@@ -35,9 +35,11 @@ table inet filter {
 
     set agentwrap_allowed_host_tcp_ports {
         type inet_service
+        flags interval
         elements = {
             53,
-            4100,  # t3code mcp
+            4100,       # t3code mcp
+            4110-4999,  # pinhole-mcp
         }
     }
 
