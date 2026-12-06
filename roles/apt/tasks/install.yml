@@ -1,7 +1,17 @@
+- name: Remove Ubuntu VirtualBox packages incompatible with HWE kernel
+  apt:
+    state: absent
+    purge: true
+    name:
+      - virtualbox
+      - virtualbox-dkms
+      - virtualbox-qt
+
 - name: Install apt packages
   apt:
     state: present
     name:
+      - linux-generic-hwe-24.04
       - curl
       - wget
       - ansible
@@ -44,7 +54,7 @@
       - gimp
       - neofetch
       - kdenlive
-      - virtualbox
+      - virtualbox-7.2
       - inotify-tools
       - lm-sensors
       - mesa-utils

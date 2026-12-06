@@ -1,0 +1,29 @@
+- name: Install the VirtualBox apt key
+  include_tasks: _install_key.yml
+  vars:
+    key_name: virtualbox
+    key_url: https://www.virtualbox.org/download/oracle_vbox_2016.asc
+    key_fingerprint: B9F8D658297AF3EFC18D5CDFA2F683C52980AECF
+
+- name: Install restrictions for VirtualBox apt repo
+  copy:
+    dest: /etc/apt/preferences.d/50-virtualbox
+    owner: root
+    group: root
+    mode: u=rw,go=r
+    content: |
+      Package: *
+      Pin: origin download.virtualbox.org
+      Pin-Priority: 100
+
+- name: Install the VirtualBox apt repository
+  deb822_repository:
+    name: virtualbox
+    state: present
+    types: [deb]
+    uris: https://download.virtualbox.org/virtualbox/debian
+    suites: [noble]
+    components: [contrib]
+    architectures: [amd64]
+    signed_by: /etc/apt/keyrings/virtualbox.asc
+  notify: Refresh apt

@@ -13,3 +13,4 @@
 - import_tasks: hashicorp.yml
 - import_tasks: node_source.yml
 - import_tasks: commonfate.yml
+- import_tasks: virtualbox.yml
