@@ -65,7 +65,7 @@ check_prereqs() {
     local cmd
     for cmd in rsync ansible sudo; do
         if ! command -v "$cmd" >/dev/null 2>&1; then
-            echo "ERROR: '$cmd' not found; run vm_start_full_test first to bootstrap the VM" >&2
+            echo "ERROR: '$cmd' not found; run vm_start_full_install first to bootstrap the VM" >&2
             exit 1
         fi
     done

@@ -1,4 +1,4 @@
 bootstrap_install.timings
 bootstrap_install.log
-tests/user_data.iso
+tests/user_data*.iso
 tests/vm

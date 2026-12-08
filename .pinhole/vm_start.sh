@@ -1,13 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly VM_NAME="${VM_NAME:-test-workstation-kubuntu}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=_common.sh
+source "${SCRIPT_DIR}/_common.sh"
 
+VERSION="$DEFAULT_VM_VERSION"
 HEADLESS=false
 
 parse_args() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
+            --version)
+                [[ $# -ge 2 ]] || { echo "ERROR: --version requires a value" >&2; exit 1; }
+                VERSION="$2"
+                shift 2
+                ;;
+            --version=*)
+                VERSION="${1#--version=}"
+                shift
+                ;;
             --headless|--headless=true)
                 HEADLESS=true
                 shift
@@ -24,53 +36,33 @@ parse_args() {
     done
 }
 
-get_vm_state() {
-    local info line
-    if ! info="$(VBoxManage showvminfo "$VM_NAME" --machinereadable 2>/dev/null)"; then
-        echo "ERROR: VM '$VM_NAME' is not registered in VirtualBox" >&2
-        exit 1
-    fi
-    while IFS= read -r line; do
-        if [[ "$line" == VMState=\"*\" ]]; then
-            line="${line#VMState=\"}"
-            printf '%s\n' "${line%\"}"
-            return 0
-        fi
-    done <<< "$info"
-    echo "ERROR: could not determine VMState for '$VM_NAME'" >&2
-    exit 1
-}
-
 main() {
     parse_args "$@"
+    require_vboxmanage
 
-    if ! command -v VBoxManage >/dev/null 2>&1; then
-        echo "ERROR: VBoxManage not found in PATH" >&2
-        exit 1
-    fi
-
-    local state
-    state="$(get_vm_state)"
+    local vm_name state
+    vm_name="$(resolve_vm_name "$VERSION")"
+    state="$(get_vm_state "$vm_name")"
 
     case "$state" in
         running)
-            echo "VM '${VM_NAME}' is already running."
+            echo "VM '${vm_name}' is already running."
             exit 0
             ;;
         poweroff|aborted|saved)
             ;;
         *)
-            echo "ERROR: VM '${VM_NAME}' cannot be started from state '${state}'" >&2
+            echo "ERROR: VM '${vm_name}' cannot be started from state '${state}'" >&2
             exit 1
             ;;
     esac
 
     if [[ "$HEADLESS" == true ]]; then
-        echo "Starting VM '${VM_NAME}' without snapshot restore (headless=true)..."
-        VBoxManage startvm "$VM_NAME" --type headless
+        echo "Starting VM '${vm_name}' without snapshot restore (headless=true)..."
+        VBoxManage startvm "$vm_name" --type headless
     else
-        echo "Starting VM '${VM_NAME}' without snapshot restore (headless=false)..."
-        VBoxManage startvm "$VM_NAME"
+        echo "Starting VM '${vm_name}' without snapshot restore (headless=false)..."
+        VBoxManage startvm "$vm_name"
     fi
 }
 

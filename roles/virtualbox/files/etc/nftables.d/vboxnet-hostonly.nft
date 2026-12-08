@@ -1,0 +1,102 @@
+define vboxnet_hostonly_interfaces = {
+    "vboxnet0",
+}
+
+define vboxnet_hostonly_cidr = 192.168.56.0/24
+
+table inet filter {
+    set vboxnet_hostonly_interfaces {
+        type ifname
+        elements = $vboxnet_hostonly_interfaces
+    }
+
+    set vboxnet_hostonly_allowed_host_tcp_ports {
+        type inet_service
+        elements = {
+            53,
+        }
+    }
+
+    set vboxnet_hostonly_allowed_host_udp_ports {
+        type inet_service
+        elements = {
+            53,
+            67,
+        }
+    }
+
+    set vboxnet_hostonly_blocked_ipv4 {
+        type ipv4_addr
+        flags interval
+        elements = {
+            0.0.0.0/8,        # RFC 1122 "this network"
+            10.0.0.0/8,       # RFC 1918 private-use
+            172.16.0.0/12,    # RFC 1918 private-use
+            192.168.0.0/16,   # RFC 1918 private-use
+            127.0.0.0/8,      # RFC 1122 loopback
+            100.64.0.0/10,    # RFC 6598 carrier-grade NAT / shared address space
+            169.254.0.0/16,   # RFC 3927 link-local
+            192.0.2.0/24,     # RFC 5737 TEST-NET-1 documentation
+            198.18.0.0/15,    # RFC 2544 benchmarking
+            198.51.100.0/24,  # RFC 5737 TEST-NET-2 documentation
+            203.0.113.0/24,   # RFC 5737 TEST-NET-3 documentation
+            224.0.0.0/4,      # RFC 5771 multicast
+            240.0.0.0/4,      # RFC 1112 reserved / future use
+        }
+    }
+
+    set vboxnet_hostonly_blocked_ipv6 {
+        type ipv6_addr
+        flags interval
+        elements = {
+            ::/128,             # RFC 4291 unspecified
+            ::1/128,            # RFC 4291 loopback
+            ::ffff:0.0.0.0/96,  # RFC 4291 IPv4-mapped
+            100::/64,           # RFC 6666 discard-only
+            2001:2::/48,        # RFC 5180 benchmarking
+            2001:db8::/32,      # RFC 3849 documentation
+            2001:10::/28,       # RFC 4843 ORCHID (deprecated special-use)
+            fc00::/7,           # RFC 4193 unique local addresses
+            fe80::/10,          # RFC 4291 link-local unicast
+            ff00::/8,           # RFC 4291 multicast
+        }
+    }
+
+    chain input {
+        iifname @vboxnet_hostonly_interfaces jump vboxnet_hostonly_input comment "vboxnet-hostonly host-input guard"
+    }
+
+    chain forward {
+        iifname @vboxnet_hostonly_interfaces jump vboxnet_hostonly_forward comment "vboxnet-hostonly egress guard"
+        oifname @vboxnet_hostonly_interfaces jump vboxnet_hostonly_forward comment "vboxnet-hostonly return guard"
+    }
+
+    # Separate drop verdict so exhausting the log rate limit never permits traffic.
+    chain vboxnet_hostonly_drop {
+        limit rate 5/second burst 10 packets log prefix "vboxnet-hostonly-drop: "
+        drop
+    }
+
+    chain vboxnet_hostonly_input {
+        ct state established,related counter accept
+        meta l4proto tcp tcp dport @vboxnet_hostonly_allowed_host_tcp_ports counter accept
+        meta l4proto udp udp dport @vboxnet_hostonly_allowed_host_udp_ports counter accept
+        counter jump vboxnet_hostonly_drop
+    }
+
+    chain vboxnet_hostonly_forward {
+        ct state established,related counter accept
+        iifname @vboxnet_hostonly_interfaces ip daddr @vboxnet_hostonly_blocked_ipv4 counter jump vboxnet_hostonly_drop
+        iifname @vboxnet_hostonly_interfaces ip6 daddr @vboxnet_hostonly_blocked_ipv6 counter jump vboxnet_hostonly_drop
+        iifname @vboxnet_hostonly_interfaces oifname != @vboxnet_hostonly_interfaces counter accept
+        counter jump vboxnet_hostonly_drop
+    }
+}
+
+table ip vboxnet_hostonly_nat {
+    chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+
+        iifname "vboxnet0" ip saddr $vboxnet_hostonly_cidr oifname != "vboxnet0" counter masquerade
+    }
+}

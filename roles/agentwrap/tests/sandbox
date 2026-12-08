@@ -1,0 +1,2 @@
+# Verify live bubblewrap + netns + nftables sandbox behavior
+/opt/agentwrap/bin/agentwrap-test

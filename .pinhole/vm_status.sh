@@ -1,25 +1,40 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly VM_NAME="${VM_NAME:-test-workstation-kubuntu}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=_common.sh
+source "${SCRIPT_DIR}/_common.sh"
 
-if ! command -v VBoxManage >/dev/null 2>&1; then
-    echo "ERROR: VBoxManage not found in PATH" >&2
-    exit 1
-fi
+VERSION="$DEFAULT_VM_VERSION"
 
-if ! info="$(VBoxManage showvminfo "$VM_NAME" --machinereadable 2>/dev/null)"; then
-    echo "ERROR: VM '$VM_NAME' is not registered in VirtualBox" >&2
-    exit 1
-fi
+parse_args() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --version)
+                [[ $# -ge 2 ]] || { echo "ERROR: --version requires a value" >&2; exit 1; }
+                VERSION="$2"
+                shift 2
+                ;;
+            --version=*)
+                VERSION="${1#--version=}"
+                shift
+                ;;
+            *)
+                echo "ERROR: unknown argument '$1'" >&2
+                exit 1
+                ;;
+        esac
+    done
+}
 
-while IFS= read -r line; do
-    if [[ "$line" == VMState=\"*\" ]]; then
-        state="${line#VMState=\"}"
-        echo "vm: ${VM_NAME} (${state%\"})"
-        exit 0
-    fi
-done <<< "$info"
+main() {
+    parse_args "$@"
+    require_vboxmanage
 
-echo "ERROR: could not determine VMState for '$VM_NAME'" >&2
-exit 1
+    local vm_name state
+    vm_name="$(resolve_vm_name "$VERSION")"
+    state="$(get_vm_state "$vm_name")"
+    echo "vm: ${vm_name} (${state})"
+}
+
+main "$@"

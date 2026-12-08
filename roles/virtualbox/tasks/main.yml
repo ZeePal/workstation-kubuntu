@@ -1,4 +1,53 @@
-- name: Adding to vboxusers 
-  user: name={{ USER }}
-        groups=vboxusers
-        append=yes
+- name: Adding to vboxusers
+  user:
+    name: "{{ USER }}"
+    groups: vboxusers
+    append: true
+
+- name: Create vboxnet-hostonly firewall directories
+  file:
+    state: directory
+    path: "{{ item }}"
+    owner: root
+    group: root
+    mode: u=rwx,go=rx
+  loop:
+    - /etc/nftables.d
+    - /etc/systemd/resolved.conf.d
+    - /etc/sysctl.d
+
+- name: Check if nftables.conf includes nftables.d
+  command:
+    cmd: grep -q '/etc/nftables.d/' /etc/nftables.conf
+  register: vboxnet_hostonly_nft_includes_d
+  changed_when: false
+  failed_when: false
+
+- name: Install vboxnet-hostonly nftables rules
+  copy:
+    src: "{{ role_path }}/files/etc/nftables.d/vboxnet-hostonly.nft"
+    dest: /etc/nftables.d/vboxnet-hostonly.nft
+    owner: root
+    group: root
+    mode: u=rw,go=r
+  notify:
+    - Validate vboxnet-hostonly nftables
+    - Reload vboxnet-hostonly nftables
+
+- name: Install vboxnet-hostonly resolved drop-in
+  copy:
+    src: "{{ role_path }}/files/etc/systemd/resolved.conf.d/vboxnet-hostonly.conf"
+    dest: /etc/systemd/resolved.conf.d/vboxnet-hostonly.conf
+    owner: root
+    group: root
+    mode: u=rw,go=r
+  notify: Restart systemd-resolved
+
+- name: Install vboxnet-hostonly sysctl config
+  copy:
+    src: "{{ role_path }}/files/etc/sysctl.d/99-vboxnet-hostonly.conf"
+    dest: /etc/sysctl.d/99-vboxnet-hostonly.conf
+    owner: root
+    group: root
+    mode: u=rw,go=r
+  notify: Apply vboxnet-hostonly sysctl settings

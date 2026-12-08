@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export ZP_TEST_MODE=true
+export HOME="${HOME:-/home/zptest}"
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${HOME}/.cargo/bin:${HOME}/.local/bin"
+
+readonly OUTPUT_DIR="/mnt/output"
+
+ASYNC_ID=""
+COMMAND=""
+
+parse_args() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --async-id)
+                [[ $# -ge 2 ]] || { echo "ERROR: --async-id requires a value" >&2; exit 1; }
+                ASYNC_ID="$2"
+                shift 2
+                ;;
+            --command)
+                [[ $# -ge 2 ]] || { echo "ERROR: --command requires a value" >&2; exit 1; }
+                COMMAND="$2"
+                shift 2
+                ;;
+            *)
+                echo "ERROR: unknown argument '$1'" >&2
+                exit 1
+                ;;
+        esac
+    done
+
+    if [[ -z "$COMMAND" ]]; then
+        echo "ERROR: --command is required" >&2
+        exit 1
+    fi
+    if [[ -n "$ASYNC_ID" && ! "$ASYNC_ID" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+        echo "ERROR: invalid --async-id '${ASYNC_ID}'" >&2
+        exit 1
+    fi
+}
+
+write_exit_status() {
+    local rc=$?
+    if [[ -n "$ASYNC_ID" && -d "$OUTPUT_DIR" ]]; then
+        local exit_file="${OUTPUT_DIR}/exec.${ASYNC_ID}.exit"
+        printf '%s\n' "$rc" > "${exit_file}.tmp"
+        mv -f "${exit_file}.tmp" "$exit_file"
+    fi
+}
+
+main() {
+    parse_args "$@"
+
+    if [[ -n "$ASYNC_ID" ]]; then
+        if [[ ! -d "$OUTPUT_DIR" ]]; then
+            echo "ERROR: output folder '${OUTPUT_DIR}' is not mounted" >&2
+            exit 1
+        fi
+        exec >"${OUTPUT_DIR}/exec.${ASYNC_ID}.log" 2>&1
+        trap write_exit_status EXIT
+    fi
+
+    bash -lc "$COMMAND"
+}
+
+main "$@"

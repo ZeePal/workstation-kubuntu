@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-readonly VM_NAME="${VM_NAME:-test-workstation-kubuntu}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=_common.sh
+source "${SCRIPT_DIR}/_common.sh"
+
 readonly WORKSPACE="${ZP_PINHOLE_WORKSPACE:?ZP_PINHOLE_WORKSPACE must be set}"
-readonly VM_GUEST_USER="zptest"
-readonly VM_GUEST_PASS="test"
 readonly GUEST_RERUN_SCRIPT="/mnt/workstation-kubuntu/tests/vm_rerun"
 
+VERSION="$DEFAULT_VM_VERSION"
 ROLES=()
 CHECK_DIFF=false
 PW_FILE=""
@@ -21,11 +23,17 @@ trap cleanup EXIT
 parse_args() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
+            --version)
+                [[ $# -ge 2 ]] || { echo "ERROR: --version requires a value" >&2; exit 1; }
+                VERSION="$2"
+                shift 2
+                ;;
+            --version=*)
+                VERSION="${1#--version=}"
+                shift
+                ;;
             --role)
-                if [[ $# -lt 2 ]]; then
-                    echo "ERROR: --role requires a value" >&2
-                    exit 1
-                fi
+                [[ $# -ge 2 ]] || { echo "ERROR: --role requires a value" >&2; exit 1; }
                 ROLES+=("$2")
                 shift 2
                 ;;
@@ -49,108 +57,30 @@ parse_args() {
     done
 }
 
-validate_roles() {
-    local ws_real="$1"
-    if [[ ${#ROLES[@]} -eq 0 ]]; then
-        return 0
+main() {
+    parse_args "$@"
+    require_vboxmanage
+
+    local vm_name ws_real out_real state
+    vm_name="$(resolve_vm_name "$VERSION")"
+    ws_real="$(realpath -e "$WORKSPACE")"
+    if [[ ${#ROLES[@]} -gt 0 ]]; then
+        validate_roles "$ws_real" "${ROLES[@]}"
     fi
 
-    local roles_dir="${ws_real}/roles"
-    if [[ -L "$roles_dir" ]]; then
-        echo "ERROR: refusing to traverse symlink '${roles_dir}'" >&2
+    state="$(get_vm_state "$vm_name")"
+    if [[ "$state" != "running" ]]; then
+        echo "ERROR: VM '${vm_name}' is not running (state=${state}); start it with vm_start or vm_start_full_install" >&2
         exit 1
     fi
 
-    local role role_path role_real
-    for role in "${ROLES[@]}"; do
-        if [[ ! "$role" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$ ]]; then
-            echo "ERROR: invalid role name '$role'" >&2
-            exit 1
-        fi
-        role_path="${roles_dir}/${role}"
-        if [[ -L "$role_path" ]]; then
-            echo "ERROR: refusing to traverse symlink for role '$role'" >&2
-            exit 1
-        fi
-        if [[ ! -d "$role_path" ]]; then
-            echo "ERROR: role '$role' not found in ${roles_dir}" >&2
-            exit 1
-        fi
-        role_real="$(realpath -e "$role_path")"
-        if [[ "$role_real" != "${roles_dir}/${role}" ]]; then
-            echo "ERROR: role path '$role_real' escapes workspace" >&2
-            exit 1
-        fi
-    done
-}
-
-get_vm_state() {
-    local info line
-    if ! info="$(VBoxManage showvminfo "$VM_NAME" --machinereadable 2>/dev/null)"; then
-        echo "ERROR: VM '$VM_NAME' is not registered in VirtualBox" >&2
-        exit 1
-    fi
-    while IFS= read -r line; do
-        if [[ "$line" == VMState=\"*\" ]]; then
-            line="${line#VMState=\"}"
-            printf '%s\n' "${line%\"}"
-            return 0
-        fi
-    done <<< "$info"
-    echo "ERROR: could not determine VMState for '$VM_NAME'" >&2
-    exit 1
-}
-
-reset_rerun_output() {
-    local ws_real="$1"
-    local path
-    for path in "${ws_real}/tests" "${ws_real}/tests/vm" "${ws_real}/tests/vm/output"; do
-        if [[ -L "$path" ]]; then
-            echo "ERROR: refusing to traverse symlink '$path'" >&2
-            exit 1
-        fi
-    done
-
-    local out_dir="${ws_real}/tests/vm/output"
-    mkdir -p "$out_dir"
-
-    local out_real
-    out_real="$(realpath -e "$out_dir")"
-    if [[ "$out_real" != "${ws_real}/tests/vm/output" ]]; then
-        echo "ERROR: output directory '$out_real' escapes workspace" >&2
-        exit 1
-    fi
-
+    out_real="$(resolve_output_dir "$ws_real" "$vm_name")"
     rm -f -- \
         "${out_real}/rerun.log" \
         "${out_real}/rerun.err" \
         "${out_real}/rerun.exit"
-}
 
-main() {
-    parse_args "$@"
-
-    if ! command -v VBoxManage >/dev/null 2>&1; then
-        echo "ERROR: VBoxManage not found in PATH" >&2
-        exit 1
-    fi
-
-    local ws_real
-    ws_real="$(realpath -e "$WORKSPACE")"
-    validate_roles "$ws_real"
-
-    local state
-    state="$(get_vm_state)"
-    if [[ "$state" != "running" ]]; then
-        echo "ERROR: VM '$VM_NAME' is not running (state=${state}); start it with vm_start or vm_start_full_test" >&2
-        exit 1
-    fi
-
-    reset_rerun_output "$ws_real"
-
-    PW_FILE="$(mktemp)"
-    chmod 600 "$PW_FILE"
-    printf '%s' "$VM_GUEST_PASS" > "$PW_FILE"
+    PW_FILE="$(create_pw_file)"
 
     local guest_args=("$GUEST_RERUN_SCRIPT")
     if [[ "$CHECK_DIFF" == true ]]; then
@@ -160,7 +90,7 @@ main() {
         guest_args+=("--" "${ROLES[@]}")
     fi
 
-    VBoxManage --nologo guestcontrol "$VM_NAME" start \
+    VBoxManage --nologo guestcontrol "$vm_name" start \
         --exe /usr/bin/bash \
         --username "$VM_GUEST_USER" \
         --passwordfile "$PW_FILE" \
@@ -170,7 +100,7 @@ main() {
     if [[ ${#ROLES[@]} -gt 0 ]]; then
         roles_summary="${ROLES[*]}"
     fi
-    echo "Started rerun in VM '${VM_NAME}' (check_diff=${CHECK_DIFF}, roles=${roles_summary}). Monitor tests/vm/output/rerun.log and rerun.exit."
+    echo "Started rerun in VM '${vm_name}' (check_diff=${CHECK_DIFF}, roles=${roles_summary}). Monitor tests/vm/${vm_name}/rerun.log and rerun.exit."
 }
 
 main "$@"
