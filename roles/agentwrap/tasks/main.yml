@@ -40,6 +40,7 @@
     - etc/ca-certificates
     - etc/fonts
     - opt
+    - opt/antigravity-cli
     - opt/T3 Code (Beta)
 
 - name: Create protected synthetic root file mountpoints
@@ -83,10 +84,18 @@
     mode: u=rw,go=r
   loop:
     - etc/nftables.conf
-    - etc/nftables.d/agentwrap.nft
     - etc/systemd/resolved.conf.d/agentwrap.conf
     - etc/netns/agentwrap-egress/resolv.conf
   register: agentwrap_network_config_files
+
+- name: Install agentwrap nftables rules
+  template:
+    src: etc/nftables.d/agentwrap.nft.j2
+    dest: /etc/nftables.d/agentwrap.nft
+    owner: root
+    group: root
+    mode: u=rw,go=r
+  register: agentwrap_nft_rules
 
 - name: Check installed agentwrap seccomp helper
   stat:
@@ -168,7 +177,7 @@
   command:
     cmd: nft -c -f /etc/nftables.conf
   changed_when: false
-  when: agentwrap_network_config_files.changed
+  when: agentwrap_network_config_files.changed or agentwrap_nft_rules.changed
 
 - name: Ensure nftables service is enabled
   ansible.builtin.systemd_service:
@@ -180,7 +189,7 @@
   ansible.builtin.systemd_service:
     name: nftables.service
     state: reloaded
-  when: agentwrap_network_config_files.changed
+  when: agentwrap_network_config_files.changed or agentwrap_nft_rules.changed
 
 - name: Ensure agentwrap egress service is enabled
   ansible.builtin.systemd_service:
@@ -200,4 +209,4 @@
   ansible.builtin.systemd_service:
     name: systemd-resolved.service
     state: restarted
-  when: agentwrap_network_config_files.changed
+  when: agentwrap_network_config_files.changed or agentwrap_nft_rules.changed

@@ -17,15 +17,11 @@
     update: false
   when: not stat_pi_sandbox_repo.stat.exists
 
-- name: Get pi-sandbox origin URL
-  command: git -C "{{ HOME }}/git/ZeePal/pi-sandbox" remote get-url origin
-  register: pi_sandbox_origin_url
-  changed_when: false
-  when: lookup('ansible.builtin.env', 'ZP_WORKSTATION') != 'work'
-
 - name: Switch pi-sandbox origin to SSH
-  command: git -C "{{ HOME }}/git/ZeePal/pi-sandbox" remote set-url origin git@github.com:ZeePal/pi-sandbox.git
-  when: lookup('ansible.builtin.env', 'ZP_WORKSTATION') != 'work' and pi_sandbox_origin_url.stdout != 'git@github.com:ZeePal/pi-sandbox.git'
+  git_remote_url:
+    repo: "{{ HOME }}/git/ZeePal/pi-sandbox"
+    url: git@github.com:ZeePal/pi-sandbox.git
+  when: lookup('ansible.builtin.env', 'ZP_WORKSTATION') != 'work'
 
 - name: Check if pi-sandbox Codex vendor checkout exists
   stat:

@@ -1,0 +1,7 @@
+# Verify globally installed npm CLI tools execute
+for cmd in codex pi vp pnpm; do
+    assert_cmd "$cmd"
+done
+
+assert_output_contains "." pnpm --version
+assert_output_contains "." codex --version

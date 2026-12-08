@@ -1,0 +1,10 @@
+# Verify core apt-managed CLI tools and external deb822 repos are healthy
+for cmd in jq rg fzf node terraform gh bwrap nft gcloud docker granted shellcheck shfmt curl git; do
+    assert_cmd "$cmd"
+done
+
+for src in commonfate docker google-chrome google-cloud hashicorp nodesource signal virtualbox; do
+    assert_file "/etc/apt/sources.list.d/${src}.sources"
+done
+
+assert_output_contains "v24." node --version

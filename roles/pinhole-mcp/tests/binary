@@ -1,0 +1,4 @@
+# Verify pinhole-mcp repo and compiled binary
+assert_dir "${HOME}/git/ZeePal/pinhole-mcp/.git"
+assert_executable "${HOME}/.cargo/bin/pinhole-mcp"
+assert_output_contains "pinhole-mcp" "${HOME}/.cargo/bin/pinhole-mcp" --help

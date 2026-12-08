@@ -1,0 +1,4 @@
+# Verify git-secrets is installed and executes cleanly
+assert_cmd git-secrets
+assert_executable /usr/local/bin/git-secrets
+git-secrets --list >/dev/null

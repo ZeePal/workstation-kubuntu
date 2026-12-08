@@ -1,32 +1,73 @@
+- name: Check latest Nerd Fonts 3.x release on GitHub
+  github_release:
+    repo: ryanoasis/nerd-fonts
+    major: 3
+    asset_pattern: '^UbuntuMono\.tar\.xz$'
+  register: nerdfont_release
+  check_mode: false
+
 - name: Create download folder
   file:
     state: directory
     path: /opt/nerdfont
     mode: u=rwX,go=rX
 
+# Fix ownership of any legacy root-owned fonts before extracting as USER.
 - name: Create fonts folder
   file:
     state: directory
     path: "{{ HOME }}/.local/share/fonts"
+    owner: "{{ USER }}"
+    group: "{{ USER }}"
     mode: u=rwX,go=rX
+    recurse: true
 
-- name: Download Nerdfont
-  get_url:
-    url: https://github.com/ryanoasis/nerd-fonts/releases/download/v3.4.0/UbuntuMono.tar.xz
-    dest: /opt/nerdfont/UbuntuMono_v3.4.0.tar.xz
-    checksum: sha512:455da63dc9c956dd454e3ca5c2390bf67e464902cebee54c0541d1f54336147ae49d82988f79d733e477e26c975edef1a7fbae80df4afd9921d0325ff5c28c4d
-    mode: u=rw,go=r
+- name: Check if target Nerd Font archive is already downloaded
+  stat:
+    path: "/opt/nerdfont/UbuntuMono_{{ nerdfont_release.tag_name }}.tar.xz"
+  register: nerdfont_archive_stat
 
-- name: Extract Nerdfont
-  unarchive:
-    src: /opt/nerdfont/UbuntuMono_v3.4.0.tar.xz
-    dest: "{{ HOME }}/.local/share/fonts/"
-    creates: "{{ HOME }}/.local/share/fonts/UbuntuMonoNerdFontMono-Regular.ttf"
-  register: extract_nerdfont
+- name: Check installed Nerd Font version marker
+  stat:
+    path: "{{ HOME }}/.local/share/fonts/.ubuntumono_{{ nerdfont_release.tag_name }}"
+  register: nerdfont_installed_marker
 
-- name: Update font change
-  when: extract_nerdfont.changed
-  become: true
-  become_user: "{{ USER }}"
-  command: fc-cache -fv
+- name: Report Nerd Font update in check mode
+  debug:
+    msg: "Would download and install UbuntuMono Nerd Font {{ nerdfont_release.tag_name }}."
+  changed_when: true
+  when: ansible_check_mode and (not nerdfont_archive_stat.stat.exists or not nerdfont_installed_marker.stat.exists)
 
+- name: Download and extract Nerd Font
+  when: not ansible_check_mode and (not nerdfont_archive_stat.stat.exists or not nerdfont_installed_marker.stat.exists)
+  block:
+    - name: Download Nerdfont
+      get_url:
+        url: "{{ nerdfont_release.asset.browser_download_url }}"
+        dest: "/opt/nerdfont/UbuntuMono_{{ nerdfont_release.tag_name }}.tar.xz"
+        checksum: "{{ nerdfont_release.asset.digest | default(omit, true) }}"
+        mode: u=rw,go=r
+
+    - name: Extract Nerdfont
+      become: true
+      become_user: "{{ USER }}"
+      unarchive:
+        src: "/opt/nerdfont/UbuntuMono_{{ nerdfont_release.tag_name }}.tar.xz"
+        dest: "{{ HOME }}/.local/share/fonts/"
+        remote_src: true
+        extra_opts:
+          - --overwrite
+
+    - name: Record installed Nerd Font version
+      become: true
+      become_user: "{{ USER }}"
+      copy:
+        content: "{{ nerdfont_release.tag_name }}\n"
+        dest: "{{ HOME }}/.local/share/fonts/.ubuntumono_{{ nerdfont_release.tag_name }}"
+        mode: u=rw,go=r
+
+    - name: Update font cache
+      become: true
+      become_user: "{{ USER }}"
+      command: fc-cache -fv
+      changed_when: true

@@ -1,0 +1,6 @@
+# Verify NeoVim AppImage executes, alternatives point to it, and Lazy.nvim is bootstrapped
+assert_cmd nvim
+assert_symlink /usr/local/bin/nvim
+assert_output_contains "NVIM" nvim --version
+assert_output_contains "/usr/local/bin/nvim" update-alternatives --query editor
+assert_dir "${HOME}/.local/share/nvim/lazy/lazy.nvim"

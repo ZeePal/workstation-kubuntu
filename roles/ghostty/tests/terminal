@@ -1,0 +1,5 @@
+# Verify Ghostty binary, default terminal alternative, and KDE config
+assert_cmd ghostty
+assert_output_contains "Ghostty" ghostty --version
+assert_output_contains "/usr/bin/ghostty" update-alternatives --query x-terminal-emulator
+assert_file_contains "TerminalApplication=ghostty" "${HOME}/.config/kdeglobals"

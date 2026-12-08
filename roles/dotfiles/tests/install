@@ -1,0 +1,10 @@
+# Verify dotfiles repo, symlinks, and zero installation drift
+assert_dir "${HOME}/.dotfiles"
+assert_symlink "${HOME}/git/.dotfiles"
+assert_symlink "${HOME}/.bashrc"
+assert_executable "${HOME}/.dotfiles/install"
+
+drift="$("${HOME}/.dotfiles/install" --check)"
+if [[ -n "$drift" ]]; then
+    fail "dotfiles drift detected: ${drift}"
+fi

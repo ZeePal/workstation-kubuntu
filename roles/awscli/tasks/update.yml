@@ -4,48 +4,54 @@
     path: /opt/aws/cli/extracted
     mode: u=rwX,go=rX
 
-- name: Check for recent AWS cli updates
-  find:
-    paths: /opt/aws/cli/
-    patterns: awscli.zip.sig
-    age: -12h
-  register: awscli_last_update
-
-- name: Download AWS cli archive gpg signature
-  check_mode: false # always run the task, when:
-  when: not awscli_last_update.files # If not recently updated
-  get_url:
-    url: https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip.sig
-    dest: /opt/aws/cli/latest_awscli.zip.sig
-    mode: u=rw,go=r
-    force: true
-
-- name: Get AWS cli latest archive signature hash
-  stat:
-    path: /opt/aws/cli/latest_awscli.zip.sig
-    get_checksum: true
-  register: awscli_latest_archive_hash
+# .zip.sig is a binary OpenPGP signature; hash in-memory so --check never mutates disk.
+- name: Fetch latest AWS cli archive gpg signature checksum
+  shell: |
+    set -o pipefail
+    curl -fsSL https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip.sig | sha256sum | awk '{print $1}'
+  args:
+    executable: /bin/bash
+  check_mode: false
+  changed_when: false
+  register: awscli_remote_sig_sha256
 
 - name: Get AWS cli current archive signature hash
   stat:
     path: /opt/aws/cli/awscli.zip.sig
     get_checksum: true
+    checksum_algorithm: sha256
   register: awscli_current_archive_hash
 
+- name: Determine whether AWS CLI needs install or update
+  set_fact:
+    awscli_needs_update: >-
+      {{
+        (not awscli_current_archive_hash.stat.exists)
+        or (awscli_current_archive_hash.stat.checksum != (awscli_remote_sig_sha256.stdout | trim))
+      }}
+
+- name: Report AWS CLI update in check mode
+  debug:
+    msg: "Would download, GPG-verify, and install latest AWS CLI v2."
+  changed_when: true
+  when: ansible_check_mode and awscli_needs_update
+
 - name: Install/Update AWS CLI
-  # If the signature files are missing (eg not installed)
-  # OR if the latest vs installed signature file are different (eg new version available)
-  when: |
-    (not awscli_current_archive_hash.stat.exists or not awscli_latest_archive_hash.stat.exists)
-    or awscli_current_archive_hash.stat.checksum != awscli_latest_archive_hash.stat.checksum
+  when: not ansible_check_mode and awscli_needs_update
   block:
+    - name: Download latest AWS cli archive gpg signature
+      get_url:
+        url: https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip.sig
+        dest: /opt/aws/cli/latest_awscli.zip.sig
+        mode: u=rw,go=r
+        force: true
+
     - name: Download latest AWS cli archive
       get_url:
         url: https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
         dest: /opt/aws/cli/awscli.zip
         mode: u=rw,go=r
         force: true
-      register: aws_cli_archive
 
     - name: Check AWS cli archive gpg signature
       command: >
@@ -69,5 +75,5 @@
       copy:
         src: /opt/aws/cli/latest_awscli.zip.sig
         dest: /opt/aws/cli/awscli.zip.sig
-        mode: u=rwx,go=rx
+        mode: u=rw,go=r
         remote_src: true

@@ -17,16 +17,11 @@
     update: false
   when: not stat_pinhole_mcp_repo.stat.exists
 
-- name: Get pinhole-mcp origin URL
-  command: git -C "{{ HOME }}/git/ZeePal/pinhole-mcp" remote get-url origin
-  register: pinhole_mcp_origin_url
-  changed_when: false
-  when: lookup('ansible.builtin.env', 'ZP_WORKSTATION') != 'work'
-
 - name: Switch pinhole-mcp origin to SSH
-  command: git -C "{{ HOME }}/git/ZeePal/pinhole-mcp" remote set-url origin git@github.com:ZeePal/pinhole-mcp.git
-  changed_when: true
-  when: lookup('ansible.builtin.env', 'ZP_WORKSTATION') != 'work' and pinhole_mcp_origin_url.stdout != 'git@github.com:ZeePal/pinhole-mcp.git'
+  git_remote_url:
+    repo: "{{ HOME }}/git/ZeePal/pinhole-mcp"
+    url: git@github.com:ZeePal/pinhole-mcp.git
+  when: lookup('ansible.builtin.env', 'ZP_WORKSTATION') != 'work'
 
 - name: Install pinhole-mcp
   command: "{{ HOME }}/.cargo/bin/cargo install --locked --path {{ HOME }}/git/ZeePal/pinhole-mcp"

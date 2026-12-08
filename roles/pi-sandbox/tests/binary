@@ -1,0 +1,5 @@
+# Verify pi-sandbox repo, Codex vendor checkout, and compiled binary
+assert_dir "${HOME}/git/ZeePal/pi-sandbox/.git"
+assert_dir "${HOME}/git/ZeePal/pi-sandbox/vendor/openai/codex"
+assert_executable "${HOME}/.cargo/bin/pi-sandbox"
+assert_output_contains "Usage:" "${HOME}/.cargo/bin/pi-sandbox" --help

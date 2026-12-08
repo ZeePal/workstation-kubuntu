@@ -1,0 +1,3 @@
+# Verify UbuntuMono Nerd Font is installed and indexed by fontconfig
+assert_file "${HOME}/.local/share/fonts/UbuntuMonoNerdFontMono-Regular.ttf"
+assert_output_contains "UbuntuMono" fc-list

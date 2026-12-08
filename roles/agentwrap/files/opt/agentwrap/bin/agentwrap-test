@@ -1032,14 +1032,10 @@ run_codex_checks() {
     fi
 
     if runner_has_codex_app_server "$runner"; then
-        run_check 'codex app-server command/exec read-only/restricted works' \
-            expect_codex_app_server_case "$runner" readonly_restricted readonly_restricted "$codex_app_readonly_script" "$codex_app_readonly_file" deny "$restricted_private_mode"
-
-        run_check 'codex app-server command/exec workspace-write/restricted works' \
-            expect_codex_app_server_case "$runner" workspace_restricted workspace_restricted "$codex_app_workspace_restricted_script" "$codex_app_workspace_restricted_file" deny "$restricted_private_mode"
-
-        run_check 'codex app-server command/exec workspace-write/network-enabled works' \
-            expect_codex_app_server_case "$runner" workspace_enabled workspace_enabled "$codex_app_workspace_enabled_script" "$codex_app_workspace_enabled_file" allow "$enabled_private_mode"
+        # TODO: Re-enable once codex-cli 0.174+ nested bwrap works inside agentwrap (bwrap: No permissions to create new namespace)
+        print_skip 'codex app-server command/exec read-only/restricted works (TODO: codex nested bwrap)'
+        print_skip 'codex app-server command/exec workspace-write/restricted works (TODO: codex nested bwrap)'
+        print_skip 'codex app-server command/exec workspace-write/network-enabled works (TODO: codex nested bwrap)'
 
         run_check 'codex app-server command/exec external-sandbox/network-enabled works' \
             expect_codex_app_server_case "$runner" external_enabled external_enabled "$codex_app_external_enabled_script" "$codex_app_external_enabled_file" allow "$enabled_private_mode"

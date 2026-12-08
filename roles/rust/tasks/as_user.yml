@@ -4,8 +4,21 @@
   args:
     creates: "{{ HOME }}/.cargo/bin/rustup"
 
-- name: Get Rust version
-  command: "{{ HOME }}/.cargo/bin/rustc --version"
-  check_mode: false # always run the task
-  register: rust_version
-  changed_when: false
+- name: Check if rustup is installed
+  stat:
+    path: "{{ HOME }}/.cargo/bin/rustup"
+  register: stat_rustup
+
+# rustup check exits 100 when updates are available and 0 when up to date.
+- name: Check for Rust toolchain updates
+  command: "{{ HOME }}/.cargo/bin/rustup check"
+  check_mode: false
+  register: rustup_check
+  failed_when: rustup_check.rc not in [0, 100]
+  changed_when: rustup_check.rc == 100 or ('update available' in (rustup_check.stdout | lower))
+  when: stat_rustup.stat.exists
+
+- name: Update Rust toolchains
+  command: "{{ HOME }}/.cargo/bin/rustup update"
+  when: stat_rustup.stat.exists and (rustup_check.rc == 100 or ('update available' in (rustup_check.stdout | default('') | lower)))
+  changed_when: true

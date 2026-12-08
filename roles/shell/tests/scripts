@@ -1,0 +1,21 @@
+# Verify shell directories, permissions, symlinks, and helper scripts
+assert_cmd zpcrypt
+assert_dir "${HOME}/bin"
+assert_dir "${HOME}/git"
+assert_dir "${HOME}/.secrets"
+assert_symlink "${HOME}/Documents/git"
+
+assert_output_contains "2700" stat -c '%a' "${HOME}/.secrets"
+assert_output_contains "750" stat -c '%a' "${HOME}"
+
+for script in \
+    get_aws_sso_profiles \
+    list_aws_sso_profiles \
+    force_delete_whole_S3_bucket \
+    jgrep \
+    docker_remove_all \
+    find_blankfiles \
+    tf_mass_move
+do
+    assert_executable "${HOME}/bin/${script}"
+done

@@ -1,0 +1,7 @@
+# Verify rustup, rustc, cargo, and rust-src component
+for bin in rustup rustc cargo; do
+    assert_executable "${HOME}/.cargo/bin/${bin}"
+done
+
+assert_output_contains "rustc" "${HOME}/.cargo/bin/rustc" --version
+assert_output_contains "rust-src" "${HOME}/.cargo/bin/rustup" component list --installed

@@ -20,6 +20,7 @@
   command:
     cmd: grep -q '/etc/nftables.d/' /etc/nftables.conf
   register: vboxnet_hostonly_nft_includes_d
+  check_mode: false
   changed_when: false
   failed_when: false
 
@@ -34,6 +35,8 @@
     - Validate vboxnet-hostonly nftables
     - Reload vboxnet-hostonly nftables
 
+# Inside the test VM (ZP_TEST_MODE=true), 192.168.56.1 is the guest's upstream DNS server;
+# adding it to DNSStubListenerExtra causes systemd-resolved to reject all queries as a loopback.
 - name: Install vboxnet-hostonly resolved drop-in
   copy:
     src: "{{ role_path }}/files/etc/systemd/resolved.conf.d/vboxnet-hostonly.conf"
@@ -41,6 +44,7 @@
     owner: root
     group: root
     mode: u=rw,go=r
+  when: lookup('ansible.builtin.env', 'ZP_TEST_MODE') != 'true'
   notify: Restart systemd-resolved
 
 - name: Install vboxnet-hostonly sysctl config

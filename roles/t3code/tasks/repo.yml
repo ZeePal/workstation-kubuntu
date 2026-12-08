@@ -21,34 +21,8 @@
     update: false
   when: not stat_t3code_repo.stat.exists
 
-- name: Get t3code origin URL
-  command:
-    argv:
-      - git
-      - -C
-      - "{{ t3code_repo_dir }}"
-      - remote
-      - get-url
-      - origin
-  register: t3code_origin_url
-  changed_when: false
-  check_mode: false
-  when:
-    - lookup('ansible.builtin.env', 'ZP_WORKSTATION') != 'work'
-    - stat_t3code_repo.stat.exists or not ansible_check_mode
-
 - name: Switch t3code origin to SSH
-  command:
-    argv:
-      - git
-      - -C
-      - "{{ t3code_repo_dir }}"
-      - remote
-      - set-url
-      - origin
-      - "{{ t3code_repo_ssh_url }}"
-  changed_when: true
-  when:
-    - lookup('ansible.builtin.env', 'ZP_WORKSTATION') != 'work'
-    - stat_t3code_repo.stat.exists or not ansible_check_mode
-    - t3code_origin_url.stdout != t3code_repo_ssh_url
+  git_remote_url:
+    repo: "{{ t3code_repo_dir }}"
+    url: "{{ t3code_repo_ssh_url }}"
+  when: lookup('ansible.builtin.env', 'ZP_WORKSTATION') != 'work'

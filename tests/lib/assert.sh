@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared assertion helpers sourced automatically by tests/vm_test for each role test.
+# Shared assertion helpers sourced automatically by scripts/run_role_tests for each role test.
 
 readonly TEST_SKIP_EXIT_CODE=77
 
@@ -23,6 +23,11 @@ assert_file() {
     [[ -f "$path" ]] || fail "file not found: ${path}"
 }
 
+assert_executable() {
+    local path="$1"
+    [[ -x "$path" ]] || fail "not executable: ${path}"
+}
+
 assert_dir() {
     local path="$1"
     [[ -d "$path" ]] || fail "directory not found: ${path}"
@@ -36,6 +41,32 @@ assert_symlink() {
 assert_service_active() {
     local unit="$1"
     systemctl is-active --quiet "$unit" || fail "systemd unit not active: ${unit}"
+}
+
+assert_user_service_active() {
+    local unit="$1"
+    XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
+        systemctl --user is-active --quiet "$unit" || fail "systemd user unit not active: ${unit}"
+}
+
+assert_user_service_enabled() {
+    local unit="$1"
+    XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
+        systemctl --user is-enabled --quiet "$unit" || fail "systemd user unit not enabled: ${unit}"
+}
+
+assert_dpkg_installed() {
+    local pkg="$1"
+    local status
+    status="$(dpkg-query -W -f='${Status}\n' "$pkg" 2>/dev/null || true)"
+    [[ "$status" == "install ok installed" ]] || fail "dpkg package not installed: ${pkg} (status='${status}')"
+}
+
+assert_file_contains() {
+    local needle="$1"
+    local path="$2"
+    assert_file "$path"
+    grep -Fq -- "$needle" "$path" || fail "expected '${needle}' in ${path}"
 }
 
 assert_output_contains() {

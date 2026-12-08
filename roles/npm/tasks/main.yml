@@ -1,11 +1,9 @@
 - name: Install npm packages
   become: true
   become_user: "{{ USER }}"
-  community.general.npm:
-    name: "{{ item }}"
-    global: true
-  with_items:
-    - '@openai/codex'
-    - '@earendil-works/pi-coding-agent'
-    - vite-plus
-    - pnpm
+  npm_global:
+    name:
+      - '@openai/codex@0'
+      - '@earendil-works/pi-coding-agent@1'
+      - vite-plus@1
+      - pnpm@12

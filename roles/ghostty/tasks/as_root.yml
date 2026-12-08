@@ -1,21 +1,49 @@
+- name: Detect Ubuntu version for Ghostty package
+  command: lsb_release -rs
+  register: ubuntu_version
+  changed_when: false
+  check_mode: false
+
+- name: Check latest Ghostty 1.x release on GitHub
+  github_release:
+    repo: mkasberg/ghostty-ubuntu
+    major: 1
+    asset_pattern: "^ghostty_.*_amd64_{{ ubuntu_version.stdout | regex_escape }}\\.deb$"
+  register: ghostty_release
+  check_mode: false
+
 - name: Create download folder
   file:
     state: directory
     path: /opt/ghostty
     mode: u=rwX,go=rX
 
+- name: Check if target Ghostty package is already downloaded
+  stat:
+    path: "/opt/ghostty/{{ ghostty_release.asset.name }}"
+  register: ghostty_deb_stat
+
 - name: Download Ghostty
   get_url:
-    url: https://github.com/mkasberg/ghostty-ubuntu/releases/download/1.2.3-0-ppa1/ghostty_1.2.3-0.ppa1_amd64_24.04.deb
-    dest: /opt/ghostty/ghostty_1.2.3-0.ppa1_amd64_24.04.deb
-    checksum: sha512:58d953596f32979227397cf6caf99ca7b9c53b0a823ad761fae80420c964ace8737e7b0c4c81f283ee94172ce72135b05f0fcfffef51bfb176800d1483bf49f1
+    url: "{{ ghostty_release.asset.browser_download_url }}"
+    dest: "/opt/ghostty/{{ ghostty_release.asset.name }}"
+    checksum: "{{ ghostty_release.asset.digest | default(omit, true) }}"
     mode: u=rw,go=r
+  when: not ansible_check_mode
+
+- name: Report Ghostty update in check mode
+  debug:
+    msg: "Would download and install Ghostty {{ ghostty_release.tag_name }} ({{ ghostty_release.asset.name }})."
+  changed_when: true
+  when: ansible_check_mode and not ghostty_deb_stat.stat.exists
 
 - name: Install Ghostty
   apt:
-    deb: /opt/ghostty/ghostty_1.2.3-0.ppa1_amd64_24.04.deb
+    deb: "/opt/ghostty/{{ ghostty_release.asset.name }}"
+  when: not ansible_check_mode or ghostty_deb_stat.stat.exists
 
 - name: Set Ghostty as default Terminal, part 1
   alternatives:
     name: x-terminal-emulator
     path: /usr/bin/ghostty
+  when: not ansible_check_mode or ghostty_deb_stat.stat.exists

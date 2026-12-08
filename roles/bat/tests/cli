@@ -1,0 +1,4 @@
+# Verify bat symlink points to batcat and executes cleanly
+assert_symlink /usr/local/bin/bat
+assert_cmd bat
+assert_output_contains "bat" bat --version

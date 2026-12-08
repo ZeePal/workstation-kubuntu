@@ -1,7 +1,9 @@
+# tealdeer 1.9+ stores pages in pages.en/ (no index.json).
 - name: Check for recent tldr cache updates
   find:
     paths: "{{ HOME }}/.cache/tealdeer/tldr-pages/"
-    patterns: "index.json"
+    file_type: directory
+    patterns: "pages*"
     age: -12h
   register: tldr_cache_last_update
 

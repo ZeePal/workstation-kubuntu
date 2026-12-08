@@ -1,0 +1,10 @@
+# Verify workstation-kubuntu repo origin uses SSH on personal workstations
+repo="${HOME}/git/ZeePal/workstation-kubuntu"
+if [[ ! -d "${repo}/.git" ]]; then
+    skip "repo not cloned at ${repo}"
+fi
+if [[ "${ZP_WORKSTATION:-personal}" == "work" ]]; then
+    skip "SSH origin switch disabled on work workstation"
+fi
+
+assert_output_contains "git@github.com:ZeePal/workstation-kubuntu.git" git -C "$repo" remote get-url origin

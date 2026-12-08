@@ -20,6 +20,7 @@
     groups: [plasmashell]
     key: repeat_action
     value: "none,{{ kde_ctrl_alt_r.value.split(',', 1)[1] }}"
+  when: kde_ctrl_alt_r.value is defined and ',' in (kde_ctrl_alt_r.value | string)
 
 - name: Remove CtrlAltT shortcut conflict
   kconfig:

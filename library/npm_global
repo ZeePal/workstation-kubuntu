@@ -1,0 +1,141 @@
+#!/usr/bin/python3
+"""Ansible module to install/update global npm packages with major-version pinning and diff support."""
+
+import json
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+from ansible.module_utils.basic import AnsibleModule
+
+SEMVER_RE = re.compile(r"^(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)$")
+
+
+def parse_semver(ver: str) -> tuple[int, int, int] | None:
+    """Parse strict X.Y.Z semver (ignoring prereleases)."""
+    match = SEMVER_RE.match(ver.strip())
+    if not match:
+        return None
+    return (int(match.group("major")), int(match.group("minor")), int(match.group("patch")))
+
+
+def parse_package_spec(raw: str) -> tuple[str, int]:
+    """Parse 'pkg@major' or '@scope/pkg@major' into (package_name, pinned_major)."""
+    name, major_str = raw.rsplit("@", 1)
+    return name.strip(), int(major_str)
+
+
+def get_installed_packages(run, npm_bin: str) -> dict[str, str]:
+    """Return mapping of globally installed npm package name -> version."""
+    rc, stdout, _ = run([npm_bin, "list", "--global", "--depth=0", "--json"])
+    if not stdout.strip():
+        return {}
+    try:
+        data = json.loads(stdout)
+    except ValueError:
+        return {}
+    deps = data.get("dependencies") or {}
+    return {name: info["version"] for name, info in deps.items() if isinstance(info, dict) and "version" in info}
+
+
+def fetch_npm_versions(package: str) -> list[tuple[tuple[int, int, int], str]]:
+    """Fetch stable semver versions for an npm package using abbreviated metadata."""
+    quoted = urllib.parse.quote(package, safe="")
+    url = f"https://registry.npmjs.org/{quoted}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/vnd.npm.install-v1+json",
+            "User-Agent": "workstation-kubuntu-ansible",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:  # nosec B310
+        data = json.loads(resp.read().decode("utf-8"))
+
+    versions: list[tuple[tuple[int, int, int], str]] = []
+    for raw_ver, meta in (data.get("versions") or {}).items():
+        if isinstance(meta, dict) and meta.get("deprecated"):
+            continue
+        parsed = parse_semver(raw_ver)
+        if parsed is not None:
+            versions.append((parsed, raw_ver))
+    return versions
+
+
+def resolve_package(package: str, pinned_major: int, installed_ver: str | None) -> dict[str, Any]:
+    """Resolve target version within pinned_major and detect any newer major release."""
+    versions = fetch_npm_versions(package)
+    in_major = [v for v in versions if v[0][0] == pinned_major]
+    newer_major = [v for v in versions if v[0][0] > pinned_major]
+    return {
+        "name": package,
+        "major": pinned_major,
+        "installed": installed_ver,
+        "latest": max(in_major, key=lambda x: x[0])[1] if in_major else None,
+        "newer_major": max(newer_major, key=lambda x: x[0])[1] if newer_major else None,
+    }
+
+
+def plan_updates(module: AnsibleModule, resolved: list[dict[str, Any]]) -> tuple[list[str], list[str], list[str]]:
+    """Emit major-version warnings and compute packages needing install/update."""
+    before_lines: list[str] = []
+    after_lines: list[str] = []
+    to_install: list[str] = []
+
+    for info in resolved:
+        if info["newer_major"]:
+            module.warn(
+                f"npm: {info['name']} has newer major version {info['newer_major']} "
+                f"(pinned to {info['major']}.x). Review breaking changes and update major pin manually."
+            )
+        if info["latest"] is None:
+            module.fail_json(msg=f"No {info['major']}.x version found on npm for '{info['name']}'")
+        if info["installed"] != info["latest"]:
+            before_lines.append(f"{info['name']}: {info['installed'] or '(not installed)'}")
+            after_lines.append(f"{info['name']}: {info['latest']}")
+            to_install.append(f"{info['name']}@{info['latest']}")
+
+    return to_install, before_lines, after_lines
+
+
+def main() -> None:
+    module_args = {
+        "name": {"type": "list", "elements": "str", "required": True},
+        "npm_bin": {"type": "str", "required": False, "default": "npm"},
+    }
+    module = AnsibleModule(argument_spec=module_args, supports_check_mode=True)
+    npm_bin: str = module.params["npm_bin"]
+
+    parsed_specs = [parse_package_spec(raw) for raw in module.params["name"]]
+    installed = get_installed_packages(module.run_command, npm_bin)
+
+    try:
+        with ThreadPoolExecutor(max_workers=min(8, max(1, len(parsed_specs)))) as pool:
+            resolved = list(
+                pool.map(lambda s: resolve_package(s[0], s[1], installed.get(s[0])), parsed_specs)
+            )
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        module.fail_json(msg=f"Failed to query npm registry: {exc}")
+        return
+
+    to_install, before_lines, after_lines = plan_updates(module, resolved)
+    result: dict[str, Any] = {"changed": bool(to_install)}
+    if to_install:
+        result["diff"] = {
+            "before": "\n".join(before_lines) + "\n",
+            "after": "\n".join(after_lines) + "\n",
+        }
+        if not module.check_mode:
+            result["rc"], result["stdout"], result["stderr"] = module.run_command(
+                [npm_bin, "install", "--global"] + to_install,
+                check_rc=True,
+            )
+
+    module.exit_json(**result)
+
+
+if __name__ == "__main__":
+    main()

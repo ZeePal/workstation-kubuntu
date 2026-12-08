@@ -1,0 +1,10 @@
+# Verify system docker is disabled and rootless user docker daemon responds
+if systemctl is-active --quiet docker.service; then
+    fail "system docker.service should be stopped when docker-rootless is enabled"
+fi
+
+assert_file "${HOME}/.config/systemd/user/docker.service"
+assert_user_service_active docker.service
+
+export DOCKER_HOST="unix:///run/user/$(id -u)/docker.sock"
+assert_output_contains "Server:" docker info

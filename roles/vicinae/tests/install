@@ -1,0 +1,19 @@
+# Verify Vicinae extracted AppImage, symlinks, service, rules, and KDE shortcut
+assert_symlink /usr/local/lib/vicinae
+assert_symlink /usr/local/bin/vicinae
+assert_cmd vicinae
+
+for f in \
+    /usr/local/lib/systemd/user/vicinae.service \
+    /usr/local/lib/udev/rules.d/70-vicinae.rules \
+    /usr/local/lib/modules-load.d/vicinae.conf \
+    /usr/local/share/applications/vicinae.desktop \
+    /usr/local/share/applications/vicinae-url-handler.desktop \
+    /etc/chromium/native-messaging-hosts/com.vicinae.vicinae.json \
+    /usr/lib/mozilla/native-messaging-hosts/com.vicinae.vicinae.json
+do
+    assert_file "$f"
+done
+
+assert_file_contains "Meta+Space" "${HOME}/.config/kglobalshortcutsrc"
+assert_user_service_enabled vicinae.service

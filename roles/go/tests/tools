@@ -1,0 +1,8 @@
+# Verify Go toolchain, helper scripts, and Go-installed CLI tools
+for cmd in go goget godef tfsec yq actionlint; do
+    assert_cmd "$cmd"
+done
+
+assert_output_contains "go version" go version
+assert_output_contains "yq" yq --version
+assert_output_contains "." actionlint -version

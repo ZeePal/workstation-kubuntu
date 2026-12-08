@@ -1,0 +1,9 @@
+# Verify vboxusers membership, host-only network configs, IP forwarding, and resolved
+assert_output_contains "vboxusers" id -nG "$(id -un)"
+assert_file /etc/nftables.d/vboxnet-hostonly.nft
+if [[ "${ZP_TEST_MODE:-false}" != "true" ]]; then
+    assert_file /etc/systemd/resolved.conf.d/vboxnet-hostonly.conf
+fi
+assert_file /etc/sysctl.d/99-vboxnet-hostonly.conf
+assert_output_contains "1" sysctl -n net.ipv4.ip_forward
+assert_service_active systemd-resolved.service

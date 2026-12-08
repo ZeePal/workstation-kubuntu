@@ -9,6 +9,12 @@ else
     export ZP_WORKSTATION=personal
 fi
 
+# Run fast runtime role tests without sudo when -t/--test is the first argument.
+if [[ "${1:-}" == "-t" || "${1:-}" == "--test" ]]; then
+    shift
+    exec "$SCRIPT_DIR/scripts/run_role_tests" "$@"
+fi
+
 sudo --preserve-env=ZP_TEST_MODE,ZP_WORKSTATION "$SCRIPT_DIR/scripts/run_ansible_roles_in_parallel" \
     --user "$USER" \
     --uid "$UID" \

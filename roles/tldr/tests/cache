@@ -1,0 +1,4 @@
+# Verify tealdeer tldr binary and populated pages cache
+assert_cmd tldr
+assert_dir "${HOME}/.cache/tealdeer/tldr-pages/pages.en"
+assert_output_contains "tar" tldr tar

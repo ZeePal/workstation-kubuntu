@@ -1,0 +1,246 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
+REPO="$(cd "${SCRIPT_DIR}/.." >/dev/null 2>&1 && pwd)"
+
+export HOME="${HOME:-/home/$(id -un)}"
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${HOME}/.cargo/bin:${HOME}/.local/bin:${HOME}/.npm-global/bin:${HOME}/go/bin:${HOME}/bin"
+
+readonly SKIP_EXIT_CODE=77
+
+LOG_FILE=""
+EXIT_FILE=""
+LOG_ONLY=false
+USE_COLOR=auto
+ROLES=()
+
+C_RESET=""
+C_BOLD=""
+C_DIM=""
+C_RED=""
+C_GREEN=""
+C_YELLOW=""
+
+init_colors() {
+    local enable=false
+    if [[ "$USE_COLOR" == always ]]; then
+        enable=true
+    elif [[ "$USE_COLOR" == auto && -z "${NO_COLOR:-}" && ( -t 1 || "${FORCE_COLOR:-}" == "1" ) ]]; then
+        enable=true
+    fi
+
+    if [[ "$enable" == true ]]; then
+        C_RESET=$'\033[0m'
+        C_BOLD=$'\033[1m'
+        C_DIM=$'\033[2m'
+        C_RED=$'\033[31m'
+        C_GREEN=$'\033[32m'
+        C_YELLOW=$'\033[33m'
+    fi
+}
+
+write_exit_status() {
+    local rc=$?
+    if [[ -n "$EXIT_FILE" && -d "$(dirname "$EXIT_FILE")" ]]; then
+        printf '%s\n' "$rc" > "${EXIT_FILE}.tmp"
+        mv -f "${EXIT_FILE}.tmp" "$EXIT_FILE"
+    fi
+}
+
+parse_args() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --repo)
+                REPO="$2"
+                shift 2
+                ;;
+            --log-file)
+                LOG_FILE="$2"
+                shift 2
+                ;;
+            --exit-file)
+                EXIT_FILE="$2"
+                shift 2
+                ;;
+            --log-only)
+                LOG_ONLY=true
+                shift
+                ;;
+            --no-color)
+                USE_COLOR=never
+                shift
+                ;;
+            --color)
+                USE_COLOR=always
+                shift
+                ;;
+            -h|--help)
+                echo "Usage: $(basename "$0") [--no-color|--color] [role ...]"
+                exit 0
+                ;;
+            --)
+                shift
+                while [[ $# -gt 0 ]]; do
+                    ROLES+=("$1")
+                    shift
+                done
+                ;;
+            -*)
+                echo "ERROR: unknown argument '$1'" >&2
+                exit 1
+                ;;
+            *)
+                ROLES+=("$1")
+                shift
+                ;;
+        esac
+    done
+
+    local role
+    for role in "${ROLES[@]}"; do
+        if [[ ! "$role" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$ ]]; then
+            echo "ERROR: invalid role name '${role}'" >&2
+            exit 1
+        fi
+    done
+}
+
+collect_role_dirs() {
+    local role
+    if [[ ${#ROLES[@]} -gt 0 ]]; then
+        for role in "${ROLES[@]}"; do
+            if [[ ! -d "${REPO}/roles/${role}" ]]; then
+                echo "ERROR: role '${role}' not found in ${REPO}/roles" >&2
+                exit 1
+            fi
+            printf '%s\n' "$role"
+        done
+        return 0
+    fi
+
+    local dir
+    for dir in "${REPO}/roles"/*/; do
+        [[ -d "$dir" ]] || continue
+        role="$(basename "$dir")"
+        [[ "$role" == .* ]] && continue
+        [[ -d "${dir}tests" ]] && printf '%s\n' "$role"
+    done | sort
+}
+
+is_runnable_test_file() {
+    local file="$1"
+    local base
+    base="$(basename "$file")"
+    [[ -f "$file" ]] || return 1
+    [[ "$base" == .* ]] && return 1
+    case "$base" in
+        *.yml|*.yaml|inventory|README|README.md)
+            return 1
+            ;;
+    esac
+    return 0
+}
+
+run_single_test() {
+    local test_id="$1"
+    local test_file="$2"
+    local assert_lib="${REPO}/tests/lib/assert.sh"
+    local out rc=0 start_ms end_ms elapsed_ms
+
+    start_ms="$(date +%s%3N)"
+    if out="$(bash -euo pipefail -c 'source "$1"; source "$2"' _ "$assert_lib" "$test_file" 2>&1)"; then
+        rc=0
+    else
+        rc=$?
+    fi
+    end_ms="$(date +%s%3N)"
+    elapsed_ms=$((end_ms - start_ms))
+
+    if [[ "$rc" -eq 0 ]]; then
+        printf '%sPASS%s %s %s(%dms)%s\n' "$C_GREEN" "$C_RESET" "$test_id" "$C_DIM" "$elapsed_ms" "$C_RESET"
+        return 0
+    elif [[ "$rc" -eq "$SKIP_EXIT_CODE" ]]; then
+        printf '%sSKIP%s %s%s\n' "$C_YELLOW" "$C_RESET" "$test_id" "${out:+ (${out})}"
+        return "$SKIP_EXIT_CODE"
+    else
+        printf '%sFAIL%s %s (exit=%d)\n' "$C_RED" "$C_RESET" "$test_id" "$rc"
+        if [[ -n "$out" ]]; then
+            local line
+            while IFS= read -r line; do
+                printf '  %s|%s %s\n' "$C_DIM" "$C_RESET" "$line"
+            done <<< "$out"
+        fi
+        return 1
+    fi
+}
+
+main() {
+    parse_args "$@"
+    init_colors
+
+    if [[ ! -d "$REPO" ]]; then
+        echo "ERROR: repo directory '${REPO}' not found" >&2
+        exit 1
+    fi
+
+    if [[ -n "$EXIT_FILE" ]]; then
+        trap write_exit_status EXIT
+    fi
+
+    if [[ -n "$LOG_FILE" && -d "$(dirname "$LOG_FILE")" ]]; then
+        if [[ "$LOG_ONLY" == true ]]; then
+            exec >"$LOG_FILE" 2>&1
+        else
+            exec > >(tee "$LOG_FILE") 2>&1
+        fi
+    fi
+
+    local pass=0 fail=0 skip=0
+    local role test_file test_id rc
+
+    while IFS= read -r role; do
+        [[ -n "$role" ]] || continue
+        if [[ ! -d "${REPO}/roles/${role}/tests" ]]; then
+            printf '%sSKIP%s %s (no tests/ directory)\n' "$C_YELLOW" "$C_RESET" "$role"
+            skip=$((skip + 1))
+            continue
+        fi
+
+        local found=false
+        for test_file in "${REPO}/roles/${role}/tests"/*; do
+            is_runnable_test_file "$test_file" || continue
+            found=true
+            test_id="${role}/$(basename "$test_file")"
+
+            if run_single_test "$test_id" "$test_file"; then
+                rc=0
+            else
+                rc=$?
+            fi
+
+            if [[ "$rc" -eq 0 ]]; then
+                pass=$((pass + 1))
+            elif [[ "$rc" -eq "$SKIP_EXIT_CODE" ]]; then
+                skip=$((skip + 1))
+            else
+                fail=$((fail + 1))
+            fi
+        done
+
+        if [[ "$found" == false ]]; then
+            printf '%sSKIP%s %s (no test files)\n' "$C_YELLOW" "$C_RESET" "$role"
+            skip=$((skip + 1))
+        fi
+    done < <(collect_role_dirs)
+
+    echo "---"
+    printf '%sSUMMARY%s %spass=%d%s %sfail=%d%s %sskip=%d%s\n' \
+        "$C_BOLD" "$C_RESET" \
+        "$C_GREEN" "$pass" "$C_RESET" \
+        "$( (( fail > 0 )) && printf '%s' "$C_RED" || printf '%s' "$C_DIM" )" "$fail" "$C_RESET" \
+        "$C_YELLOW" "$skip" "$C_RESET"
+    (( fail == 0 ))
+}
+
+main "$@"

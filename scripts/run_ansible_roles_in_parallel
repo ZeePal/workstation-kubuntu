@@ -29,6 +29,17 @@ RE_USEFUL_LINES = re.compile(
     re.MULTILINE | re.VERBOSE,
 )
 
+RE_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+C_RESET = "\033[0m"
+C_BOLD = "\033[1m"
+C_DIM = "\033[2m"
+C_RED = "\033[31m"
+C_GREEN = "\033[32m"
+C_YELLOW = "\033[33m"
+C_MAGENTA = "\033[35m"
+C_CYAN = "\033[36m"
+
 ANSIBLE_ENV = os.environ.copy()
 ANSIBLE_ENV["ANSIBLE_PYTHON_INTERPRETER"] = "/usr/bin/python3"
 ANSIBLE_ENV["ANSIBLE_CALLBACK_PLUGINS"] = (
@@ -162,21 +173,19 @@ class RoleError(Exception):
     pass
 
 
+def load_role_depends_on(role_dir):
+    depends_on = role_dir / "depends_on"
+    if not depends_on.exists():
+        return set()
+    return set(RE_USEFUL_LINES.findall(depends_on.read_text()))
+
+
 def build_role_dependency_tree():
     roles = {}
-    # Find each role dir & load their inter-dependencys
     for role_dir in ROLES_DIR.iterdir():
-        if "." in role_dir.name:
+        if "." in role_dir.name or not role_dir.is_dir():
             continue
-        if not role_dir.is_dir():
-            continue
-
-        role = Role(role_dir.name)
-        roles[role.name] = role
-        depends_on = role_dir / "depends_on"
-        if depends_on.exists():
-            with open(depends_on) as file:
-                role.depends_on.update(RE_USEFUL_LINES.findall(file.read()))
+        roles[role_dir.name] = Role(role_dir.name, depends_on=load_role_depends_on(role_dir))
 
     # Backfill depended_by from depends_on
     for role in roles.values():
@@ -190,23 +199,30 @@ def build_role_dependency_tree():
 
 # Run all requested roles in dependency order
 def run_roles(role_tree, roles_to_run, args):
+    run_start = time()
     errors = []
     roles_running = {}
+    role_outcomes = {}
     while roles_running or roles_to_run:
         waiting_on = ", ".join(sorted([proc["role"] for proc in roles_running.values()]))
         if not errors or args.ignore_errors:
             if not start_ready_roles(roles_running, role_tree, roles_to_run, args):
-                print(f"Waiting on: {waiting_on}")
+                print(f"{C_DIM}Waiting on: {waiting_on}{C_RESET}")
         elif roles_running:
-            print("\n\n##### Errors Detected, not starting any more roles ######")
+            print(f"\n\n{C_BOLD}{C_RED}##### Errors Detected, not starting any more roles ######{C_RESET}")
             print("\n".join(errors))
-            print(f"\nWaiting on: {waiting_on}")
+            print(f"\n{C_DIM}Waiting on: {waiting_on}{C_RESET}")
             print("\n\n")
         else:
+            print_summary(role_outcomes, time() - run_start, args)
             raise RoleError(", ".join(sorted(errors)))
 
         SIGCHLD_RECEIVED.wait(timeout=10)
-        check_all_running_roles(role_tree, roles_running, errors, args)
+        check_all_running_roles(role_tree, roles_running, errors, role_outcomes, args)
+
+    print_summary(role_outcomes, time() - run_start, args)
+    if errors:
+        raise RoleError(", ".join(sorted(errors)))
 
 
 # Start requested roles that are not waiting on other roles
@@ -217,8 +233,14 @@ def start_ready_roles(roles_running, role_tree, roles_to_run, args):
         if role_tree[role].depends_on:
             continue  # still waiting for other roles to finish
 
-        proc = spawn_ansible_role(role, args)
-        roles_running[proc.pid] = {"role": role, "proc": proc, "start": time()}
+        proc, state, threads = spawn_ansible_role(role, args)
+        roles_running[proc.pid] = {
+            "role": role,
+            "proc": proc,
+            "start": time(),
+            "state": state,
+            "threads": threads,
+        }
         roles_to_run.remove(role)
         started_a_role = True
 
@@ -246,27 +268,63 @@ def skip_excluded_roles(roles_running, role_tree, roles_to_run):
             del role_tree[role.name]
 
 
-def check_all_running_roles(role_tree, roles_running, errors, args):
+def check_all_running_roles(role_tree, roles_running, errors, role_outcomes, args):
     SIGCHLD_RECEIVED.clear()
     for pid in list(roles_running.keys()):
         exit_code = roles_running[pid]["proc"].poll()
         if exit_code is not None:
-            process_finished_role(role_tree, roles_running, errors, pid, exit_code, args)
+            process_finished_role(role_tree, roles_running, errors, role_outcomes, pid, exit_code, args)
 
 
 # Check finished role for errors & mark it as finished
-def process_finished_role(role_tree, roles_running, errors, pid, exit_code, args):
+def process_finished_role(role_tree, roles_running, errors, role_outcomes, pid, exit_code, args):
     proc = roles_running.pop(pid)
+    for thread in proc["threads"]:
+        thread.join(timeout=2)
+
     role = proc["role"]
+    elapsed = time() - proc["start"]
     if args.verbose > 0:
-        print(f"{role} - Finished ({time() - proc['start']:.2f}s)")
+        print(f"{C_CYAN}{role}{C_RESET} - Finished ({elapsed:.2f}s)")
+
+    role_outcomes[role] = {
+        "exit_code": exit_code,
+        "changed": proc["state"]["changed"],
+        "warned": proc["state"]["warned"],
+        "elapsed": elapsed,
+    }
 
     if exit_code != 0:
         error = f"ERROR: {role} - Exit Code: {exit_code}"
-        print(error, file=sys.stderr)
+        print(f"{C_BOLD}{C_RED}{error}{C_RESET}", file=sys.stderr)
         errors.append(error)
 
     mark_role_as_finished(role_tree, role)
+
+
+def bucket_role_outcomes(role_outcomes):
+    ok = sorted(r for r, o in role_outcomes.items() if o["exit_code"] == 0 and not o["changed"])
+    changed = sorted(r for r, o in role_outcomes.items() if o["exit_code"] == 0 and o["changed"])
+    warned = sorted(r for r, o in role_outcomes.items() if o["warned"])
+    failed = sorted(r for r, o in role_outcomes.items() if o["exit_code"] != 0)
+    return ok, changed, warned, failed
+
+
+def print_summary(role_outcomes, total_elapsed, args):
+    mode = "CHECK" if args.check else "APPLY"
+    change_label = "WOULD CHANGE" if args.check else "CHANGED"
+    ok, changed, warned, failed = bucket_role_outcomes(role_outcomes)
+
+    print(f"\n{C_BOLD}=== {mode} SUMMARY ({total_elapsed:.1f}s, {len(role_outcomes)} roles) ==={C_RESET}")
+    rows = [
+        (C_GREEN, "OK", ok, True),
+        (C_YELLOW, change_label, changed, False),
+        (C_MAGENTA, "WARNINGS", warned, False),
+        (C_RED, "FAILED", failed, False),
+    ]
+    for color, label, items, always_show in rows:
+        if items or always_show:
+            print(f"  {color}{label} ({len(items)}){C_RESET}: {', '.join(items) or '-'}")
 
 
 def mark_role_as_finished(role_tree, parent_role):
@@ -310,10 +368,8 @@ def spawn_ansible_role(role, args):
     )
 
     if args.verbose > 0:
-        print(f"{role} - Starting: {cmd}")
+        print(f"{C_CYAN}{role}{C_RESET} - Starting: {cmd}")
     env = ANSIBLE_ENV.copy()
-    if args.check or args.diff:
-        env["ANSIBLE_DISPLAY_OK_HOSTS"] = "true"
 
     proc = Popen(  # pylint: disable=consider-using-with # noqa: S603
         cmd,
@@ -322,17 +378,26 @@ def spawn_ansible_role(role, args):
         stdout=PIPE,
         stderr=PIPE,
     )
-    Thread(target=prefix_pipe_lines, args=[role, proc.stdout, sys.stdout], daemon=True).start()
-    Thread(target=prefix_pipe_lines, args=[role, proc.stderr, sys.stderr], daemon=True).start()
-    return proc
+    state = {"changed": False, "warned": False}
+    t_out = Thread(target=prefix_pipe_lines, args=[role, proc.stdout, sys.stdout, state], daemon=True)
+    t_err = Thread(target=prefix_pipe_lines, args=[role, proc.stderr, sys.stderr, state], daemon=True)
+    t_out.start()
+    t_err.start()
+    return proc, state, (t_out, t_err)
 
 
 # Read subprocess PIPE's line by line and prefix each line with the role name & timestamp (Blocking, call from daemon threads)
-def prefix_pipe_lines(role, pipe, file):
+def prefix_pipe_lines(role, pipe, file, state):
     with pipe:
         while line := pipe.readline():
+            decoded = line.decode(errors="replace")
+            plain = RE_ANSI.sub("", decoded)
+            if plain.startswith("changed:"):
+                state["changed"] = True
+            if "[WARNING]:" in plain:
+                state["warned"] = True
             print(
-                f"{role} - {datetime.now().strftime('%H:%M:%S')}: {line.decode()}",
+                f"{C_BOLD}{C_CYAN}{role}{C_RESET} {C_DIM}{datetime.now().strftime('%H:%M:%S')}{C_RESET}: {decoded}",
                 file=file,
                 flush=True,
                 end="",

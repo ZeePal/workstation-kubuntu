@@ -1,0 +1,4 @@
+# Verify t3code repo checkout, source fingerprint, and installed deb package
+assert_dir "${HOME}/git/ZeePal/t3code/.git"
+assert_file /var/lib/t3code-source.sha256
+assert_dpkg_installed t3code

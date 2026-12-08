@@ -1,2 +1,8 @@
-# Verify live bubblewrap + netns + nftables sandbox behavior
+# Verify live bubblewrap + netns + nftables sandbox behavior from a clean git workspace
+# (guestcontrol starts with PWD=/, which agentwrap cannot bind as a writable workspace).
+workdir="$(mktemp -d)"
+trap 'rm -rf "$workdir"' EXIT
+git -C "$workdir" init -q
+cd "$workdir"
+
 /opt/agentwrap/bin/agentwrap-test

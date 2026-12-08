@@ -1,0 +1,4 @@
+# Verify Antigravity CLI is installed and responds on PATH
+assert_cmd agy
+assert_symlink /usr/local/bin/agy
+assert_output_contains "1." agy --version

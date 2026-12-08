@@ -35,10 +35,15 @@ class CallbackModule(CallbackDefaultModule):
             self._play = play
 
     def _print_task_banner(self, task):
-        if self._display.verbosity != 0 or (task._role is not None and task.action != "include_role"):
+        include_actions = {"include_role", "include_tasks", "ansible.builtin.include_role", "ansible.builtin.include_tasks"}
+        if self._display.verbosity != 0 or (task._role is not None and task.action not in include_actions):
             return super()._print_task_banner(task)
         else:
             self._last_task_banner = task._uuid
+
+    def v2_playbook_on_include(self, included_file):
+        if self._display.verbosity != 0:
+            return super().v2_playbook_on_include(included_file)
 
     def v2_playbook_on_stats(self, stats):
         if self._display.verbosity != 0:

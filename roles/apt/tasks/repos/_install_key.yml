@@ -1,3 +1,8 @@
+- name: "Check if {{ key_name }} apt repository key exists"
+  stat:
+    path: "/etc/apt/keyrings/{{ key_name }}.asc"
+  register: _apt_key_stat
+
 - name: "Download {{ key_name }} apt repository key"
   get_url:
     url: "{{ key_url }}"
@@ -5,9 +10,11 @@
     owner: root
     group: root
     mode: u=rw,go=r
+  when: not _apt_key_stat.stat.exists
 
 - name: "Verify {{ key_name }} apt repository key fingerprint"
   command: "gpg --show-keys --with-colons /etc/apt/keyrings/{{ key_name }}.asc"
   register: _apt_key_fingerprint_check
   changed_when: false
   failed_when: "'fpr:::::::::' ~ key_fingerprint ~ ':' not in _apt_key_fingerprint_check.stdout"
+  when: _apt_key_stat.stat.exists or not ansible_check_mode

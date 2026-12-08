@@ -1,0 +1,5 @@
+# Verify git, pre-commit, and initialized git templatedir hook
+assert_cmd git
+assert_cmd pre-commit
+assert_file "${HOME}/.config/git/templatedir/hooks/pre-commit"
+assert_output_contains "pre-commit" pre-commit --version

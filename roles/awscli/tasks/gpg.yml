@@ -12,6 +12,11 @@
         |sed -r 's/^.*(-----BEGIN PGP PUBLIC KEY BLOCK-----)/\1/;s/(-----END PGP PUBLIC KEY BLOCK-----).*$/\1/' > /opt/aws/cli/awscli.gpg.asc
     creates: /opt/aws/cli/awscli.gpg.asc
 
+- name: Check if AWS cli gpg key exists
+  stat:
+    path: /opt/aws/cli/awscli.gpg.asc
+  register: awscli_gpg_asc
+
 - name: Get AWS cli gpg key fingerprint
   check_mode: false
   changed_when: false
@@ -19,10 +24,11 @@
     cmd: |
       gpg --show-keys --with-colons /opt/aws/cli/awscli.gpg.asc | awk -F: '$1 == "fpr" { print $10 }'
   register: awscli_gpg_key_fpr
+  when: awscli_gpg_asc.stat.exists
 
 - name: Verify AWS cli gpg key fingerprint
   # Pin the RSA-4096 fingerprint rather than raw .asc hash so annual expiry extensions don't break verification
-  when: awscli_gpg_key_fpr.stdout_lines != ['FB5DB77FD5C118B80511ADA8A6310ACC4672475C']
+  when: awscli_gpg_asc.stat.exists and awscli_gpg_key_fpr.stdout_lines != ['FB5DB77FD5C118B80511ADA8A6310ACC4672475C']
   fail:
     msg: "AWS cli gpg key fingerprint ({{ awscli_gpg_key_fpr.stdout_lines }}) doesn't match expected FB5DB77FD5C118B80511ADA8A6310ACC4672475C"
 

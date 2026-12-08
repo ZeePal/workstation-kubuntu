@@ -1,47 +1,162 @@
 #!/usr/bin/python3
+"""Ansible module to install/update Cargo crates with major-version pinning and diff support."""
+
+import json
 import os
 import re
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from ansible.module_utils.basic import AnsibleModule
 
-PACKAGE_PATTERN = re.compile(r"^(\S+)", re.MULTILINE)
+INSTALLED_RE = re.compile(r"^(\S+)\s+v(\d+\.\d+\.\d+\S*):", re.MULTILINE)
+SEMVER_RE = re.compile(r"^(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)$")
 
 
-def get_installed_packages(run, bin_path):
-    _, stdout, _ = run([bin_path, "install", "--list"])
-    return set(i.lower() for i in PACKAGE_PATTERN.findall(stdout))
+def parse_semver(ver: str) -> tuple[int, int, int] | None:
+    """Parse strict X.Y.Z semver (ignoring prereleases)."""
+    match = SEMVER_RE.match(ver.strip())
+    if not match:
+        return None
+    return (int(match.group("major")), int(match.group("minor")), int(match.group("patch")))
 
 
-def install_packages(run, bin_path, packages):
+def parse_package_spec(raw: str) -> tuple[str, int | None]:
+    """Parse 'crate' or 'crate@major' into (crate_name, pinned_major)."""
+    if "@" in raw:
+        name, major_str = raw.rsplit("@", 1)
+        return name.strip().lower(), int(major_str)
+    return raw.strip().lower(), None
+
+
+def get_installed_packages(run, bin_path: str) -> dict[str, str]:
+    """Return mapping of installed crate name (lowercase) -> version string."""
+    rc, stdout, _ = run([bin_path, "install", "--list"])
+    if rc != 0:
+        return {}
+    return {name.lower(): ver for name, ver in INSTALLED_RE.findall(stdout)}
+
+
+def crates_index_url(crate: str) -> str:
+    """Build crates.io sparse index URL for a crate."""
+    length = len(crate)
+    if length <= 2:
+        prefix = str(length)
+    elif length == 3:
+        prefix = f"3/{crate[0]}"
+    else:
+        prefix = f"{crate[:2]}/{crate[2:4]}"
+    return f"https://index.crates.io/{prefix}/{crate}"
+
+
+def fetch_crate_versions(crate: str) -> list[tuple[tuple[int, int, int], str]]:
+    """Fetch non-yanked stable semver versions for a crate from crates.io sparse index."""
+    req = urllib.request.Request(
+        crates_index_url(crate),
+        headers={"User-Agent": "workstation-kubuntu-ansible"},
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:  # nosec B310
+        lines = resp.read().decode("utf-8").splitlines()
+
+    versions: list[tuple[tuple[int, int, int], str]] = []
+    for line in lines:
+        if not line.strip():
+            continue
+        entry = json.loads(line)
+        if entry.get("yanked"):
+            continue
+        parsed = parse_semver(entry.get("vers", ""))
+        if parsed is not None:
+            versions.append((parsed, entry["vers"]))
+    return versions
+
+
+def resolve_crate(crate: str, pinned_major: int | None, installed_ver: str | None) -> dict[str, Any]:
+    """Resolve target version within pinned_major and detect any newer major release."""
+    versions = fetch_crate_versions(crate)
+    if not versions:
+        raise ValueError(f"No stable versions found on crates.io for '{crate}'")
+
+    effective_major = pinned_major
+    if effective_major is None:
+        parsed_installed = parse_semver(installed_ver) if installed_ver else None
+        effective_major = parsed_installed[0] if parsed_installed else max(versions, key=lambda x: x[0])[0][0]
+
+    in_major = [v for v in versions if v[0][0] == effective_major]
+    newer_major = [v for v in versions if v[0][0] > effective_major]
+
+    return {
+        "name": crate,
+        "major": effective_major,
+        "installed": installed_ver,
+        "latest": max(in_major, key=lambda x: x[0])[1] if in_major else None,
+        "newer_major": max(newer_major, key=lambda x: x[0])[1] if newer_major else None,
+    }
+
+
+def plan_updates(module: AnsibleModule, resolved: list[dict[str, Any]]) -> tuple[list[str], list[str], list[str]]:
+    """Emit major-version warnings and compute crates needing install/update."""
+    before_lines: list[str] = []
+    after_lines: list[str] = []
+    to_install: list[str] = []
+
+    for info in resolved:
+        if info["newer_major"]:
+            module.warn(
+                f"cargo: {info['name']} has newer major version {info['newer_major']} "
+                f"(pinned to {info['major']}.x). Review breaking changes and update major pin manually."
+            )
+        if info["latest"] is None:
+            module.fail_json(msg=f"No {info['major']}.x version found on crates.io for '{info['name']}'")
+        if info["installed"] != info["latest"]:
+            before_lines.append(f"{info['name']}: {info['installed'] or '(not installed)'}")
+            after_lines.append(f"{info['name']}: {info['latest']}")
+            to_install.append(f"{info['name']}@{info['latest']}")
+
+    return to_install, before_lines, after_lines
+
+
+def install_packages(run, bin_path: str, specs: list[str]):
+    """Install/update crates using cargo-binstall if available, else cargo install."""
     binstall_path = os.path.expanduser("~/.cargo/bin/cargo-binstall")
     if os.path.exists(binstall_path):
         # Prefer prebuilt binaries via cargo-binstall (falls back to cargo install --locked automatically)
-        return run([bin_path, "binstall", "--no-confirm", "--locked"] + packages, check_rc=True)
-    return run([bin_path, "install", "--locked"] + packages, check_rc=True)
+        return run([bin_path, "binstall", "--no-confirm", "--locked"] + specs, check_rc=True)
+    return run([bin_path, "install", "--locked"] + specs, check_rc=True)
 
 
-def main():
-    module_args = dict(name=dict(type="list", required=True))
-
-    r: dict[str, Any] = {"changed": False}
+def main() -> None:
+    module_args = {"name": {"type": "list", "elements": "str", "required": True}}
     module = AnsibleModule(argument_spec=module_args, supports_check_mode=True)
-    bin_path = "~/.cargo/bin/cargo"
+    bin_path = os.path.expanduser("~/.cargo/bin/cargo")
 
-    to_install = {i.lower() for i in module.params["name"]}
-    installed = get_installed_packages(module.run_command, bin_path)
+    parsed_specs = [parse_package_spec(raw) for raw in module.params["name"]]
+    installed = get_installed_packages(module.run_command, bin_path) if os.path.exists(bin_path) else {}
 
-    missing = sorted(to_install - installed)
-    if missing:
-        r["changed"] = True
+    try:
+        with ThreadPoolExecutor(max_workers=min(8, max(1, len(parsed_specs)))) as pool:
+            resolved = list(
+                pool.map(lambda s: resolve_crate(s[0], s[1], installed.get(s[0])), parsed_specs)
+            )
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        module.fail_json(msg=f"Failed to query crates.io sparse index: {exc}")
+        return
+
+    to_install, before_lines, after_lines = plan_updates(module, resolved)
+    result: dict[str, Any] = {"changed": bool(to_install)}
+    if to_install:
+        result["diff"] = {
+            "before": "\n".join(before_lines) + "\n",
+            "after": "\n".join(after_lines) + "\n",
+        }
         if not module.check_mode:
-            r["rc"], r["stdout"], r["stderr"] = install_packages(module.run_command, bin_path, missing)
-        else:
-            r["diff"] = {
-                "before": "\n".join(sorted(installed & to_install)),
-                "after": "\n".join(sorted(to_install)),
-            }
-    module.exit_json(**r)
+            result["rc"], result["stdout"], result["stderr"] = install_packages(
+                module.run_command, bin_path, to_install
+            )
+
+    module.exit_json(**result)
 
 
 if __name__ == "__main__":

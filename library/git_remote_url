@@ -1,0 +1,50 @@
+#!/usr/bin/python3
+"""Ansible module to ensure a git repository remote points to a target URL with diff support."""
+
+import os
+from typing import Any
+
+from ansible.module_utils.basic import AnsibleModule
+
+
+def main() -> None:
+    module_args = {
+        "repo": {"type": "path", "required": True},
+        "url": {"type": "str", "required": True},
+        "remote": {"type": "str", "required": False, "default": "origin"},
+    }
+    module = AnsibleModule(argument_spec=module_args, supports_check_mode=True)
+
+    repo: str = module.params["repo"]
+    target_url: str = module.params["url"]
+    remote: str = module.params["remote"]
+
+    if not os.path.exists(os.path.join(repo, ".git")):
+        module.exit_json(changed=False)
+        return
+
+    rc, stdout, stderr = module.run_command(["git", "-C", repo, "remote", "get-url", remote])
+    if rc != 0:
+        module.fail_json(msg=f"Failed to read git remote '{remote}' in {repo}: {stderr.strip()}")
+        return
+
+    current_url = stdout.strip()
+    if current_url == target_url:
+        module.exit_json(changed=False)
+        return
+
+    result: dict[str, Any] = {
+        "changed": True,
+        "diff": {
+            "before": f"{remote} = {current_url}\n",
+            "after": f"{remote} = {target_url}\n",
+        },
+    }
+    if not module.check_mode:
+        module.run_command(["git", "-C", repo, "remote", "set-url", remote, target_url], check_rc=True)
+
+    module.exit_json(**result)
+
+
+if __name__ == "__main__":
+    main()

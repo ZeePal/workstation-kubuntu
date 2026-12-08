@@ -1,0 +1,140 @@
+#!/usr/bin/python3
+"""Ansible module to install/update pipx packages with major-version pinning and diff support."""
+
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+from ansible.module_utils.basic import AnsibleModule
+
+PEP440_FINAL_RE = re.compile(r"^(?P<major>\d+)\.(?P<minor>\d+)(?:\.(?P<patch>\d+))?$")
+
+
+def parse_version(ver: str) -> tuple[int, int, int] | None:
+    """Parse final X.Y or X.Y.Z PyPI release version (ignoring pre/dev/post)."""
+    match = PEP440_FINAL_RE.match(ver.strip())
+    if not match:
+        return None
+    patch_str = match.group("patch")
+    return (int(match.group("major")), int(match.group("minor")), int(patch_str) if patch_str else 0)
+
+
+def parse_package_spec(raw: str) -> tuple[str, int]:
+    """Parse 'pkg@major' into (normalized_name, pinned_major)."""
+    name, major_str = raw.rsplit("@", 1)
+    return name.strip().lower(), int(major_str)
+
+
+def get_installed_packages(run, python_bin: str) -> dict[str, str]:
+    """Return mapping of installed pipx package name (lowercase) -> version."""
+    rc, stdout, _ = run([python_bin, "-m", "pipx", "list", "--json"])
+    if rc != 0 or not stdout.strip():
+        return {}
+    try:
+        venvs = json.loads(stdout).get("venvs", {})
+    except ValueError:
+        return {}
+    installed: dict[str, str] = {}
+    for name, venv in venvs.items():
+        version = venv.get("metadata", {}).get("main_package", {}).get("package_version")
+        if version:
+            installed[name.lower()] = version
+    return installed
+
+
+def fetch_pypi_versions(package: str) -> list[tuple[tuple[int, int, int], str]]:
+    """Fetch non-yanked final release versions for a package from PyPI."""
+    url = f"https://pypi.org/pypi/{package}/json"
+    req = urllib.request.Request(url, headers={"User-Agent": "workstation-kubuntu-ansible"})
+    with urllib.request.urlopen(req, timeout=15) as resp:  # nosec B310
+        data = json.loads(resp.read().decode("utf-8"))
+
+    versions: list[tuple[tuple[int, int, int], str]] = []
+    for raw_ver, files in (data.get("releases") or {}).items():
+        if not files or all(f.get("yanked") for f in files):
+            continue
+        parsed = parse_version(raw_ver)
+        if parsed is not None:
+            versions.append((parsed, raw_ver))
+    return versions
+
+
+def resolve_package(package: str, pinned_major: int, installed_ver: str | None) -> dict[str, Any]:
+    """Resolve target version within pinned_major and detect any newer major release."""
+    versions = fetch_pypi_versions(package)
+    in_major = [v for v in versions if v[0][0] == pinned_major]
+    newer_major = [v for v in versions if v[0][0] > pinned_major]
+    return {
+        "name": package,
+        "major": pinned_major,
+        "installed": installed_ver,
+        "latest": max(in_major, key=lambda x: x[0])[1] if in_major else None,
+        "newer_major": max(newer_major, key=lambda x: x[0])[1] if newer_major else None,
+    }
+
+
+def plan_updates(module: AnsibleModule, resolved: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str], list[str]]:
+    """Emit major-version warnings and compute pipx packages needing install/update."""
+    before_lines: list[str] = []
+    after_lines: list[str] = []
+    to_install: list[dict[str, Any]] = []
+
+    for info in resolved:
+        if info["newer_major"]:
+            module.warn(
+                f"pipx: {info['name']} has newer major version {info['newer_major']} "
+                f"(pinned to {info['major']}.x). Review breaking changes and update major pin manually."
+            )
+        if info["latest"] is None:
+            module.fail_json(msg=f"No {info['major']}.x version found on PyPI for '{info['name']}'")
+        if info["installed"] != info["latest"]:
+            before_lines.append(f"{info['name']}: {info['installed'] or '(not installed)'}")
+            after_lines.append(f"{info['name']}: {info['latest']}")
+            to_install.append(info)
+
+    return to_install, before_lines, after_lines
+
+
+def main() -> None:
+    module_args = {
+        "name": {"type": "list", "elements": "str", "required": True},
+        "python_bin": {"type": "str", "required": False, "default": "/usr/bin/python3"},
+    }
+    module = AnsibleModule(argument_spec=module_args, supports_check_mode=True)
+    python_bin: str = module.params["python_bin"]
+
+    parsed_specs = [parse_package_spec(raw) for raw in module.params["name"]]
+    installed = get_installed_packages(module.run_command, python_bin)
+
+    try:
+        with ThreadPoolExecutor(max_workers=min(8, max(1, len(parsed_specs)))) as pool:
+            resolved = list(
+                pool.map(lambda s: resolve_package(s[0], s[1], installed.get(s[0])), parsed_specs)
+            )
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+        module.fail_json(msg=f"Failed to query PyPI: {exc}")
+        return
+
+    to_install, before_lines, after_lines = plan_updates(module, resolved)
+    result: dict[str, Any] = {"changed": bool(to_install)}
+    if to_install:
+        result["diff"] = {
+            "before": "\n".join(before_lines) + "\n",
+            "after": "\n".join(after_lines) + "\n",
+        }
+        if not module.check_mode:
+            # pipx 1.19+ rejects group-writable venv dirs created under Ubuntu's 0002 PAM umask.
+            os.umask(0o022)
+            for info in to_install:
+                cmd = [python_bin, "-m", "pipx", "install", "--force", f"{info['name']}=={info['latest']}"]
+                module.run_command(cmd, check_rc=True)
+
+    module.exit_json(**result)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,5 @@
+# Verify X11 mouse acceleration config disables acceleration
+conf="/usr/share/X11/xorg.conf.d/50-mouse-acceleration.conf"
+assert_file "$conf"
+assert_file_contains 'Option "AccelProfile" "flat"' "$conf"
+assert_file_contains 'Option "AccelSpeed" "0"' "$conf"

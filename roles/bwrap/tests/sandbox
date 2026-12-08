@@ -1,0 +1,4 @@
+# Verify AppArmor profile and live unprivileged bubblewrap execution
+assert_file /etc/apparmor.d/bwrap
+assert_cmd bwrap
+assert_output_contains "bwrap-ok" bwrap --ro-bind / / --dev /dev --proc /proc echo bwrap-ok

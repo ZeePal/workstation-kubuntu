@@ -1,0 +1,6 @@
+# Verify AWS CLI v2 binary, GPG keyring, and user config dir
+assert_cmd aws
+assert_output_contains "aws-cli/2." aws --version
+assert_file /opt/aws/cli/awscli.gpg
+assert_file /opt/aws/cli/awscli.zip.sig
+assert_dir "${HOME}/.aws"

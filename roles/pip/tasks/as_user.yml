@@ -3,12 +3,23 @@
     name: pipx
     break_system_packages: true
 
+# pipx 1.19+ rejects group-writable directories (Ubuntu PAM resets umask to 0002 on become_user).
+- name: Ensure pipx directories are not group-writable
+  file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - "{{ HOME }}/.local"
+    - "{{ HOME }}/.local/share"
+    - "{{ HOME }}/.local/share/pipx"
+    - "{{ HOME }}/.local/share/pipx/venvs"
+
 - name: Install pipx Packages
-  community.general.pipx:
-    name: "{{ item }}"
-  with_items:
-    - ansible-lint
-    - asciinema
-    - cfn-lint
-    - howdoi
-    - black
+  pipx_pkg:
+    name:
+      - ansible-lint@26
+      - asciinema@2
+      - cfn-lint@1
+      - howdoi@2
+      - black@26

@@ -1,5 +1,7 @@
 define agentwrap_allowed_uplinks = {
-    "wlp58s0",
+{% for nic in agentwrap_allowed_uplinks %}
+    "{{ nic }}",
+{% endfor %}
 }
 
 define agentwrap_host_interfaces = {

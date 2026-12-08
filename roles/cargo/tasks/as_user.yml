@@ -6,10 +6,10 @@
 - name: Install Cargo packages
   cargo:
     name:
-      - starship
-      - git-delta
-      - fd-find
-      - exa
-      - tealdeer
-      - stylua
-      - cargo-sweep
+      - starship@1
+      - git-delta@0
+      - fd-find@10
+      - exa@0
+      - tealdeer@1
+      - stylua@2
+      - cargo-sweep@0

@@ -1,0 +1,8 @@
+# Verify KDE config files and SDDM config (headless-safe; no Plasma session required)
+assert_file "/var/lib/AccountsService/icons/$(id -un)"
+assert_file "${HOME}/.face"
+assert_file_contains "InputMethod=" /etc/sddm.conf
+
+assert_cmd kreadconfig5
+assert_output_contains "google-chrome.desktop" kreadconfig5 --file "${HOME}/.config/kdeglobals" --group General --key BrowserApplication
+assert_output_contains "10" kreadconfig5 --file "${HOME}/.config/kscreenlockerrc" --group Daemon --key Timeout

@@ -1,0 +1,9 @@
+# Verify compilere script and compiled regex patterns
+assert_dir "${HOME}/regex"
+assert_executable "${HOME}/bin/compilere"
+
+for name in log_bad log_bad_word useful_line; do
+    assert_file "${HOME}/regex/.${name}"
+    assert_file "${HOME}/regex/${name}"
+    [[ -s "${HOME}/regex/${name}" ]] || fail "compiled regex file is empty: ${HOME}/regex/${name}"
+done

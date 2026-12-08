@@ -1,0 +1,5 @@
+# Verify power profile udev rule, switch script, and powerprofilesctl daemon
+assert_executable /usr/local/sbin/switch-power-profile
+assert_file /etc/udev/rules.d/90-power-profile.rules
+assert_cmd powerprofilesctl
+assert_output_contains "balanced" powerprofilesctl list

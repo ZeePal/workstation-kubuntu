@@ -1,0 +1,7 @@
+# Verify Terraform plugin cache, opt directory, and version helper scripts
+assert_dir /opt/terraform
+assert_dir "${HOME}/.terraform.d/plugin-cache"
+assert_cmd tfget
+assert_cmd tfdef
+assert_cmd terraform
+assert_output_contains "Terraform" terraform version

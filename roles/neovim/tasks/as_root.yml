@@ -6,28 +6,41 @@
     group: root
     mode: u=rwx,go=rx
 
-- name: Get latest version number of NeoVim
-  uri:
-    url: https://api.github.com/repos/neovim/neovim/releases/latest
-    return_content: true
-  check_mode: false # always run the task
-  register: github_latest_release
+- name: Check latest NeoVim 0.x release on GitHub
+  github_release:
+    repo: neovim/neovim
+    major: 0
+    asset_pattern: '^nvim-linux-x86_64\.appimage$'
+  register: neovim_release
+  check_mode: false
+
+- name: Check if target NeoVim AppImage is already downloaded
+  stat:
+    path: "/opt/neovim/nvim_{{ neovim_release.tag_name }}.appimage"
+  register: neovim_appimage_stat
+
+- name: Report NeoVim update in check mode
+  debug:
+    msg: "Would download and install NeoVim {{ neovim_release.tag_name }}."
+  changed_when: true
+  when: ansible_check_mode and not neovim_appimage_stat.stat.exists
 
 - name: Download latest version of NeoVim
-  loop: "{{ github_latest_release.json.assets }}"
-  when: "item.name == 'nvim-linux-x86_64.appimage'"
   get_url:
-    url: "{{ item.browser_download_url }}"
-    dest: "/opt/neovim/nvim_{{ github_latest_release.json.tag_name }}.appimage"
+    url: "{{ neovim_release.asset.browser_download_url }}"
+    dest: "/opt/neovim/nvim_{{ neovim_release.tag_name }}.appimage"
+    checksum: "{{ neovim_release.asset.digest | default(omit, true) }}"
     mode: u=rwx,go=rx
+  when: not ansible_check_mode
 
 - name: Install NeoVim
   file:
-    src: "/opt/neovim/nvim_{{ github_latest_release.json.tag_name }}.appimage"
+    src: "/opt/neovim/nvim_{{ neovim_release.tag_name }}.appimage"
     dest: /usr/local/bin/nvim
     owner: root
     group: root
     state: link
+  when: not ansible_check_mode or neovim_appimage_stat.stat.exists
 
 - name: Default to NeoVim
   alternatives:
@@ -39,3 +52,4 @@
     - rview
     - vi
     - view
+  when: not ansible_check_mode or neovim_appimage_stat.stat.exists

@@ -1,0 +1,7 @@
+# Verify pipx and all pipx-managed Python CLI tools execute
+for cmd in pipx ansible-lint asciinema cfn-lint howdoi black; do
+    assert_cmd "$cmd"
+done
+
+assert_output_contains "ansible-lint" ansible-lint --version
+assert_output_contains "black" black --version

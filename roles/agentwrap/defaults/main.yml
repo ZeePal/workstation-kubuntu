@@ -1,0 +1,4 @@
+# Static uplink NIC for agentwrap egress (wlp58s0 on personal laptop, enp0s3 in test VM).
+# Override with your VPN NIC on work workstations.
+agentwrap_allowed_uplinks: >-
+  {{ ['enp0s3'] if lookup('ansible.builtin.env', 'ZP_TEST_MODE') == 'true' else ['wlp58s0'] }}

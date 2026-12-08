@@ -33,12 +33,18 @@
     - "{{ HOME }}/.bashrc"
     - "{{ HOME }}/.profile"
 
+- name: Check if dotfiles installer exists
+  stat:
+    path: "{{ HOME }}/.dotfiles/install"
+  register: stat_dotfiles_install
+
 - name: Check for dotfiles installation drift
   command: "{{ HOME }}/.dotfiles/install --check"
   register: dotfiles_check
   check_mode: false
   changed_when: dotfiles_check.stdout | length > 0
+  when: stat_dotfiles_install.stat.exists
 
 - name: Install dotfiles # noqa: no-changed-when
   command: "{{ HOME }}/.dotfiles/install"
-  when: dotfiles_check.changed # noqa: no-handler
+  when: stat_dotfiles_install.stat.exists and (dotfiles_check.changed | default(false)) # noqa: no-handler
