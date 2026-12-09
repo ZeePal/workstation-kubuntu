@@ -9,6 +9,7 @@
     - /opt/agentwrap
     - /opt/agentwrap/bin
     - /etc/nftables.d
+    - /etc/NetworkManager/conf.d
     - /etc/systemd/resolved.conf.d
     - /etc/netns/agentwrap-egress
 
@@ -87,6 +88,15 @@
     - etc/systemd/resolved.conf.d/agentwrap.conf
     - etc/netns/agentwrap-egress/resolv.conf
   register: agentwrap_network_config_files
+
+- name: Install agentwrap NetworkManager config
+  copy:
+    src: "{{ role_path }}/files/etc/NetworkManager/conf.d/agentwrap.conf"
+    dest: /etc/NetworkManager/conf.d/agentwrap.conf
+    owner: root
+    group: root
+    mode: u=rw,go=r
+  register: agentwrap_nm_config_file
 
 - name: Install agentwrap nftables rules
   template:
@@ -204,6 +214,18 @@
     state: reloaded
     daemon_reload: true
   when: agentwrap_systemd_unit.changed or agentwrap_core_config_file.changed or agentwrap_egress_helper_binaries.changed
+
+- name: Reload NetworkManager service
+  ansible.builtin.systemd_service:
+    name: NetworkManager.service
+    state: reloaded
+  when: agentwrap_nm_config_file.changed
+
+- name: Unmanage existing agentwrap interface in NetworkManager
+  command:
+    cmd: nmcli device set awhost0 managed no
+  changed_when: false
+  when: agentwrap_nm_config_file.changed
 
 - name: Restart systemd-resolved service
   ansible.builtin.systemd_service:
