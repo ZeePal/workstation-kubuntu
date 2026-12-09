@@ -126,6 +126,7 @@
       - libnss3
       - libasound2t64
       - libgbm1
+      - xclip
 
       # KDE Notification Language Support
       - gimp-help-en
