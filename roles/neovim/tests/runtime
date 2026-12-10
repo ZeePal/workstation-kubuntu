@@ -1,0 +1,298 @@
+# Verify Neovim runtime: startup, Lazy plugins, Mason tools/LSPs, Treesitter, LSP attach, Conform, nvim-lint, Telescope
+assert_cmd nvim
+assert_cmd rg
+
+export PATH="${HOME}/.local/share/nvim/mason/bin:${PATH}"
+
+tmp_dir="$(mktemp -d)"
+trap 'rm -rf "$tmp_dir"' EXIT
+
+cat > "${tmp_dir}/runtime_check.lua" <<'EOF'
+local captured_ts_parsers = {}
+local captured_mti_tools = {}
+local orig_require = _G.require
+
+_G.require = function(modname, ...)
+	local mod = orig_require(modname, ...)
+	if modname == "nvim-treesitter" and type(mod) == "table" and not mod._test_wrapped then
+		mod._test_wrapped = true
+		local orig_install = mod.install
+		mod.install = function(parsers, ...)
+			if type(parsers) == "table" then
+				for _, p in ipairs(parsers) do
+					table.insert(captured_ts_parsers, p)
+				end
+			elseif type(parsers) == "string" then
+				table.insert(captured_ts_parsers, parsers)
+			end
+			-- Avoid background downloads during test inspection.
+			return { wait = function() end }
+		end
+		mod._orig_install = orig_install
+	elseif modname == "mason-tool-installer" and type(mod) == "table" and not mod._test_wrapped then
+		mod._test_wrapped = true
+		local orig_setup = mod.setup
+		mod.setup = function(opts, ...)
+			if type(opts) == "table" and type(opts.ensure_installed) == "table" then
+				for _, entry in ipairs(opts.ensure_installed) do
+					local name = type(entry) == "table" and entry[1] or entry
+					if type(name) == "string" then
+						table.insert(captured_mti_tools, name)
+					end
+				end
+			end
+			local patched = vim.tbl_extend("force", opts or {}, { run_on_start = false })
+			return orig_setup(patched, ...)
+		end
+	end
+	return mod
+end
+
+local errors = {}
+local function check(cond, msg)
+	if not cond then
+		table.insert(errors, msg)
+	end
+end
+
+local function check_startup_and_filetypes(tmp_dir)
+	check(vim.v.errmsg == "", "startup errmsg: " .. tostring(vim.v.errmsg))
+	check(
+		type(vim.g.colors_name) == "string" and vim.g.colors_name:find("tokyonight", 1, true) ~= nil,
+		"expected tokyonight colorscheme, got: " .. tostring(vim.g.colors_name)
+	)
+	check(vim.filetype.match({ filename = "/tmp/roles/foo/tasks/main.yml" }) == "yaml.ansible", "ansible filetype mismatch")
+	check(
+		vim.filetype.match({ filename = "/tmp/.github/workflows/ci.yml" }) == "yaml.github_actions",
+		"github_actions filetype mismatch"
+	)
+	check(vim.filetype.match({ filename = "/tmp/example.py.DISABLED" }) == "python", "DISABLED filetype mismatch")
+
+	local cfn_buf = vim.api.nvim_create_buf(false, true)
+	vim.api.nvim_buf_set_lines(cfn_buf, 0, -1, false, { "AWSTemplateFormatVersion: '2010-09-09'", "Resources: {}" })
+	check(
+		vim.filetype.match({ filename = tmp_dir .. "/stack.yaml", buf = cfn_buf }) == "yaml.cloudformation",
+		"cloudformation filetype mismatch"
+	)
+	vim.api.nvim_buf_delete(cfn_buf, { force = true })
+end
+
+local function check_lazy_and_modules()
+	local lock_path = vim.fn.stdpath("config") .. "/lazy-lock.json"
+	local lazy_dir = vim.fn.stdpath("data") .. "/lazy"
+	local lock_lines = vim.fn.readfile(lock_path)
+	local lock = vim.json.decode(table.concat(lock_lines, "\n"))
+	local missing_plugins = {}
+	for name, _ in pairs(lock) do
+		if vim.fn.isdirectory(lazy_dir .. "/" .. name) ~= 1 then
+			table.insert(missing_plugins, name)
+		end
+	end
+	table.sort(missing_plugins)
+	check(#missing_plugins == 0, "missing Lazy plugins: " .. table.concat(missing_plugins, ", "))
+
+	orig_require("lazy").load({
+		plugins = {
+			"nvim-lspconfig",
+			"nvim-lint",
+			"conform.nvim",
+			"telescope.nvim",
+			"trouble.nvim",
+			"harpoon",
+			"todo-comments.nvim",
+			"nvim-treesitter-context",
+		},
+	})
+
+	local modules = {
+		"telescope",
+		"telescope.builtin",
+		"conform",
+		"lint",
+		"mason",
+		"mason-registry",
+		"mason-lspconfig",
+		"mason-tool-installer",
+		"cmp",
+		"cmp_nvim_lsp",
+		"luasnip",
+		"nvim-treesitter",
+		"treesitter-context",
+		"harpoon",
+		"trouble",
+		"markview",
+		"todo-comments",
+		"fidget",
+	}
+	for _, mod in ipairs(modules) do
+		local ok, err = pcall(orig_require, mod)
+		check(ok, "failed to require('" .. mod .. "'): " .. tostring(err))
+	end
+
+	local tb = orig_require("telescope.builtin")
+	check(type(tb.find_files) == "function" and type(tb.live_grep) == "function", "telescope builtins missing")
+end
+
+local function check_mason_packages()
+	local reg = orig_require("mason-registry")
+	local ml_settings = orig_require("mason-lspconfig.settings").current
+	local ml_map = orig_require("mason-lspconfig.mappings").get_mason_map().lspconfig_to_package
+
+	local missing_tools = {}
+	for _, tool in ipairs(captured_mti_tools) do
+		if not reg.is_installed(tool) then
+			table.insert(missing_tools, tool)
+		end
+	end
+	table.sort(missing_tools)
+	check(#missing_tools == 0, "missing mason-tool-installer packages: " .. table.concat(missing_tools, ", "))
+
+	local missing_lsps = {}
+	for _, server in ipairs(ml_settings.ensure_installed or {}) do
+		local server_name = server:match("^([^@]+)")
+		local pkg = ml_map[server_name] or server_name
+		if not reg.is_installed(pkg) then
+			table.insert(missing_lsps, server_name .. "(" .. pkg .. ")")
+		end
+	end
+	table.sort(missing_lsps)
+	check(#missing_lsps == 0, "missing mason-lspconfig servers: " .. table.concat(missing_lsps, ", "))
+	check(vim.fn.executable("tree-sitter") == 1, "tree-sitter CLI not executable on PATH")
+end
+
+local function check_treesitter()
+	local installed = {}
+	for _, p in ipairs(orig_require("nvim-treesitter").get_installed()) do
+		installed[p] = true
+	end
+	local missing_ts = {}
+	for _, p in ipairs(captured_ts_parsers) do
+		if not installed[p] then
+			table.insert(missing_ts, p)
+		end
+	end
+	table.sort(missing_ts)
+	check(#missing_ts == 0, "missing Treesitter parsers: " .. table.concat(missing_ts, ", "))
+
+	local samples = {
+		{ lang = "lua", lines = { "local x = 1", "return x" } },
+		{ lang = "python", lines = { "def foo(x: int) -> int:", "    return x + 1" } },
+		{ lang = "yaml", lines = { "key: value", "list:", "  - item" } },
+		{ lang = "bash", lines = { "#!/usr/bin/env bash", "echo hello" } },
+	}
+	for _, s in ipairs(samples) do
+		local buf = vim.api.nvim_create_buf(false, true)
+		vim.api.nvim_buf_set_lines(buf, 0, -1, false, s.lines)
+		local ok, parser = pcall(vim.treesitter.get_parser, buf, s.lang)
+		check(ok and parser ~= nil, "treesitter parser failed for " .. s.lang)
+		if ok and parser then
+			local trees = parser:parse()
+			check(trees and #trees > 0 and not trees[1]:root():has_error(), "treesitter parse error for " .. s.lang)
+		end
+		vim.api.nvim_buf_delete(buf, { force = true })
+	end
+end
+
+local function check_lsp_attach(tmp_dir)
+	local py_file = tmp_dir .. "/lsp_test.py"
+	vim.fn.writefile({ "def add(a: int, b: int) -> int:", "    return a + b" }, py_file)
+	vim.cmd("edit " .. vim.fn.fnameescape(py_file))
+	local py_buf = vim.api.nvim_get_current_buf()
+
+	local has_pyright, has_ruff, ruff_hover_disabled = false, false, false
+	vim.wait(20000, function()
+		for _, c in ipairs(vim.lsp.get_clients({ bufnr = py_buf })) do
+			if c.name == "pyright" then
+				has_pyright = true
+			elseif c.name == "ruff" then
+				has_ruff = true
+				ruff_hover_disabled = (c.server_capabilities.hoverProvider == false)
+			end
+		end
+		return has_pyright and has_ruff
+	end, 200)
+	check(has_pyright, "pyright LSP did not attach to Python buffer")
+	check(has_ruff, "ruff LSP did not attach to Python buffer")
+	check(ruff_hover_disabled, "ruff hoverProvider was not disabled by LspAttach autocmd")
+
+	local lua_file = tmp_dir .. "/lsp_test.lua"
+	vim.fn.writefile({ "local x = 1", "return x" }, lua_file)
+	vim.cmd("edit " .. vim.fn.fnameescape(lua_file))
+	local lua_buf = vim.api.nvim_get_current_buf()
+
+	local has_lua_ls = false
+	vim.wait(20000, function()
+		for _, c in ipairs(vim.lsp.get_clients({ bufnr = lua_buf })) do
+			if c.name == "lua_ls" then
+				has_lua_ls = true
+			end
+		end
+		return has_lua_ls
+	end, 200)
+	check(has_lua_ls, "lua_ls LSP did not attach to Lua buffer")
+end
+
+local function check_conform_formatting(tmp_dir)
+	local py_file = tmp_dir .. "/fmt_test.py"
+	vim.fn.writefile({ "import sys", "import os", "x=1+2", "print(os.name,sys.platform,x)" }, py_file)
+	vim.cmd("edit " .. vim.fn.fnameescape(py_file))
+	vim.cmd("write")
+	local py_lines = vim.fn.readfile(py_file)
+	local py_text = table.concat(py_lines, "\n")
+	check(py_text:find("x = 1 + 2", 1, true) ~= nil, "conform format-on-save failed for Python: " .. py_text)
+	check(py_lines[1] == "import os", "conform ruff_organize_imports failed for Python: " .. py_text)
+
+	local lua_file = tmp_dir .. "/fmt_test.lua"
+	vim.fn.writefile({ "local   x=1", "return   x" }, lua_file)
+	vim.cmd("edit " .. vim.fn.fnameescape(lua_file))
+	vim.cmd("write")
+	local lua_text = table.concat(vim.fn.readfile(lua_file), "\n")
+	check(lua_text:find("local x = 1", 1, true) ~= nil, "conform format-on-save failed for Lua (stylua): " .. lua_text)
+end
+
+local function check_nvim_lint(tmp_dir)
+	local md_file = tmp_dir .. "/lint_test.md"
+	vim.fn.writefile({ "#NoSpaceHeading", "", "", "", "Trailing text" }, md_file)
+	vim.cmd("edit " .. vim.fn.fnameescape(md_file))
+	local md_buf = vim.api.nvim_get_current_buf()
+	orig_require("lint").try_lint()
+
+	local got_diags = vim.wait(10000, function()
+		return #vim.diagnostic.get(md_buf) > 0
+	end, 200)
+	check(got_diags, "nvim-lint (markdownlint-cli2) produced no diagnostics on invalid Markdown")
+end
+
+function _G.run_neovim_runtime_tests(tmp_dir)
+	check_startup_and_filetypes(tmp_dir)
+	check_lazy_and_modules()
+	check_mason_packages()
+	check_treesitter()
+	check_lsp_attach(tmp_dir)
+	check_conform_formatting(tmp_dir)
+	check_nvim_lint(tmp_dir)
+
+	-- Stop LSP clients cleanly before exiting.
+	for _, client in ipairs(vim.lsp.get_clients()) do
+		client:stop(true)
+	end
+
+	if #errors > 0 then
+		for _, e in ipairs(errors) do
+			io.stderr:write("TEST_FAIL: " .. e .. "\n")
+		end
+		vim.cmd("cquit 1")
+		return
+	end
+	io.write("ALL_RUNTIME_TESTS_OK\n")
+	vim.cmd("qa!")
+end
+EOF
+
+out="$(nvim --headless \
+	--cmd "lua dofile('${tmp_dir}/runtime_check.lua')" \
+	"+lua run_neovim_runtime_tests('${tmp_dir}')" 2>&1)" || fail "neovim runtime tests failed:\n${out}"
+
+if [[ "$out" != *"ALL_RUNTIME_TESTS_OK"* ]]; then
+	fail "neovim runtime tests did not report success:\n${out}"
+fi

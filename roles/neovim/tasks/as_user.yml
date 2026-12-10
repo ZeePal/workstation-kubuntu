@@ -1,12 +1,127 @@
-- name: Bootstrap NeoVim Package Managers/Installers
-  command:
-    cmd: nvim --headless '+Lazy! restore' '+TSUpdateSync' +qa && nvim --headless '+Lazy! restore' '+TSUpdateSync' +qa
-    creates: "{{ HOME }}/.local/share/nvim/lazy/lazy.nvim"
-  register: init_bootstrap_neovim
+- name: Check if Lazy.nvim is bootstrapped
+  stat:
+    path: "{{ HOME }}/.local/share/nvim/lazy/lazy.nvim"
+  register: neovim_lazy_dir
 
-- name: Try and Install at least some of the Mason Packages from ensure_installed's
-  when: init_bootstrap_neovim.changed
+- name: Report Lazy.nvim bootstrap in check mode
+  debug:
+    msg: "Would bootstrap Lazy.nvim and restore plugins from lazy-lock.json."
+  changed_when: true
+  when: ansible_check_mode and not neovim_lazy_dir.stat.exists
+
+- name: Bootstrap Lazy.nvim and restore plugins
   command:
-    cmd: nvim /tmp/test.py
-  async: 3600
-  poll: 0  # nohup, as its bootstrapping, we will reboot soon
+    argv:
+      - nvim
+      - --headless
+      - "+Lazy! restore"
+      - "+qa"
+  environment:
+    PATH: "{{ ([
+      HOME ~ '/.local/share/nvim/mason/bin',
+      HOME ~ '/.cargo/bin',
+      HOME ~ '/.local/bin',
+      HOME ~ '/.npm-global/bin',
+      HOME ~ '/go/bin',
+      HOME ~ '/bin',
+      '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+    ]) | join(':') }}"
+  when: not ansible_check_mode and not neovim_lazy_dir.stat.exists
+  changed_when: true
+
+- name: Check Neovim internals (Lazy, Mason, Treesitter)
+  command:
+    argv:
+      - nvim
+      - --headless
+      - --cmd
+      - "lua dofile('{{ role_path }}/files/bootstrap_nvim.lua')"
+      - "+lua bootstrap_nvim_run('check')"
+  environment:
+    PATH: "{{ ([
+      HOME ~ '/.local/share/nvim/mason/bin',
+      HOME ~ '/.cargo/bin',
+      HOME ~ '/.local/bin',
+      HOME ~ '/.npm-global/bin',
+      HOME ~ '/go/bin',
+      HOME ~ '/bin',
+      '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+    ]) | join(':') }}"
+  register: neovim_check
+  check_mode: false
+  when: not ansible_check_mode or neovim_lazy_dir.stat.exists
+  changed_when: false
+
+- name: Parse Neovim internals status
+  set_fact:
+    neovim_internals: >-
+      {{ (neovim_check.stdout_lines
+          | select('match', '^BOOTSTRAP_JSON:')
+          | first
+          | regex_replace('^BOOTSTRAP_JSON:', ''))
+          | from_json }}
+  when: >-
+    neovim_check is not skipped
+    and (neovim_check.stdout_lines | select('match', '^BOOTSTRAP_JSON:') | list | length > 0)
+
+- name: Report Neovim internal updates in check mode
+  debug:
+    msg:
+      lazy: "{{ neovim_internals.lazy }}"
+      mason: "{{ neovim_internals.mason }}"
+      treesitter: "{{ neovim_internals.treesitter }}"
+  changed_when: true
+  when: ansible_check_mode and neovim_internals is defined and (neovim_internals.changed | bool)
+
+- name: Update Lazy.nvim plugins
+  command:
+    argv:
+      - nvim
+      - --headless
+      - "+Lazy! update"
+      - "+qa"
+  environment:
+    PATH: "{{ ([
+      HOME ~ '/.local/share/nvim/mason/bin',
+      HOME ~ '/.cargo/bin',
+      HOME ~ '/.local/bin',
+      HOME ~ '/.npm-global/bin',
+      HOME ~ '/go/bin',
+      HOME ~ '/bin',
+      '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+    ]) | join(':') }}"
+  when: >-
+    not ansible_check_mode
+    and neovim_internals is defined
+    and (neovim_internals.lazy.missing | length > 0 or neovim_internals.lazy.outdated | length > 0)
+  changed_when: true
+
+- name: Install or update Mason packages and Treesitter parsers
+  command:
+    argv:
+      - nvim
+      - --headless
+      - --cmd
+      - "lua dofile('{{ role_path }}/files/bootstrap_nvim.lua')"
+      - "+lua bootstrap_nvim_run('apply_tools')"
+  environment:
+    PATH: "{{ ([
+      HOME ~ '/.local/share/nvim/mason/bin',
+      HOME ~ '/.cargo/bin',
+      HOME ~ '/.local/bin',
+      HOME ~ '/.npm-global/bin',
+      HOME ~ '/go/bin',
+      HOME ~ '/bin',
+      '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+    ]) | join(':') }}"
+  when: >-
+    not ansible_check_mode
+    and neovim_internals is defined
+    and (
+      neovim_internals.lazy.outdated | length > 0
+      or neovim_internals.mason.missing | length > 0
+      or neovim_internals.mason.outdated | length > 0
+      or neovim_internals.treesitter.missing | length > 0
+      or neovim_internals.treesitter.outdated | length > 0
+    )
+  changed_when: true
