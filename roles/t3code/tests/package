@@ -2,3 +2,14 @@
 assert_dir "${HOME}/git/ZeePal/t3code/.git"
 assert_file /var/lib/t3code-source.sha256
 assert_dpkg_installed t3code
+
+# Verify t3code's pinned Playwright Chromium headless shell is installed
+t3code_pw="${HOME}/git/ZeePal/t3code/apps/web/node_modules/.bin/playwright"
+if [[ -x "$t3code_pw" ]]; then
+    shell_dir="$(
+        "$t3code_pw" install --dry-run chromium-headless-shell \
+            | awk '/Install location:.*chromium_headless_shell-/ { print $NF; exit }'
+    )"
+    [[ -n "$shell_dir" ]] || fail "could not resolve t3code playwright chromium-headless-shell install location"
+    assert_dir "$shell_dir"
+fi

@@ -1,0 +1,59 @@
+- name: Check if Playwright CLI is installed
+  stat:
+    path: "{{ HOME }}/.npm-global/bin/playwright"
+  register: playwright_cli_stat
+  check_mode: false
+
+- name: Resolve Playwright Chromium headless shell install location
+  become: true
+  become_user: "{{ USER }}"
+  shell: |
+    set -euo pipefail
+    "{{ HOME }}/.npm-global/bin/playwright" install --dry-run chromium-headless-shell \
+      | awk '/Install location:.*chromium_headless_shell-/ { print $NF; exit }'
+  args:
+    executable: /bin/bash
+  register: playwright_shell_dir
+  changed_when: false
+  check_mode: false
+  when: playwright_cli_stat.stat.exists
+
+- name: Verify Playwright Chromium headless shell install location was resolved
+  assert:
+    that: playwright_shell_dir.stdout | trim | length > 0
+    fail_msg: "Failed to resolve Playwright chromium-headless-shell install location."
+  when: playwright_cli_stat.stat.exists
+
+- name: Check if Playwright Chromium headless shell is already installed
+  stat:
+    path: "{{ playwright_shell_dir.stdout | trim }}"
+  register: playwright_shell_stat
+  check_mode: false
+  when: playwright_cli_stat.stat.exists
+
+- name: Determine whether Playwright Chromium headless shell needs installation
+  set_fact:
+    playwright_needs_install: >-
+      {{
+        (not playwright_cli_stat.stat.exists)
+        or (not playwright_shell_stat.stat.exists)
+      }}
+
+- name: Report planned Playwright Chromium headless shell installation in check mode
+  debug:
+    msg: >-
+      Would install Playwright chromium-headless-shell into
+      {{ playwright_shell_dir.stdout | default(HOME ~ '/.cache/ms-playwright') | trim }}.
+  changed_when: true
+  when: ansible_check_mode and playwright_needs_install
+
+- name: Install Playwright Chromium headless shell
+  become: true
+  become_user: "{{ USER }}"
+  command:
+    argv:
+      - "{{ HOME }}/.npm-global/bin/playwright"
+      - install
+      - chromium-headless-shell
+  changed_when: true
+  when: playwright_needs_install and not ansible_check_mode

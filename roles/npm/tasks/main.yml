@@ -7,3 +7,4 @@
       - '@earendil-works/pi-coding-agent@1'
       - vite-plus@1
       - pnpm@12
+      - playwright@1

@@ -1,0 +1,14 @@
+# Verify Playwright CLI and Chromium headless shell binary are installed and runnable
+assert_cmd playwright
+
+shell_dir="$(
+    playwright install --dry-run chromium-headless-shell \
+        | awk '/Install location:.*chromium_headless_shell-/ { print $NF; exit }'
+)"
+[[ -n "$shell_dir" ]] || fail "could not resolve playwright chromium-headless-shell install location"
+assert_dir "$shell_dir"
+
+shell_bin="$(find "$shell_dir" -maxdepth 2 -type f -name 'chrome-headless-shell' | head -n 1)"
+[[ -n "$shell_bin" ]] || fail "chrome-headless-shell binary not found under ${shell_dir}"
+assert_executable "$shell_bin"
+assert_output_contains "Chrome" "$shell_bin" --version

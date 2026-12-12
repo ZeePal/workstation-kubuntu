@@ -128,6 +128,38 @@
       - libgbm1
       - xclip
 
+      # Playwright Chromium headless shell
+      - libatk-bridge2.0-0t64
+      - libatk1.0-0t64
+      - libatspi2.0-0t64
+      - libcairo2
+      - libcups2t64
+      - libdbus-1-3
+      - libdrm2
+      - libglib2.0-0t64
+      - libnspr4
+      - libpango-1.0-0
+      - libx11-6
+      - libxcb1
+      - libxcomposite1
+      - libxdamage1
+      - libxext6
+      - libxfixes3
+      - libxkbcommon0
+      - libxrandr2
+      - xvfb
+      - fonts-noto-color-emoji
+      - fonts-unifont
+      - libfontconfig1
+      - libfreetype6
+      - xfonts-cyrillic
+      - xfonts-scalable
+      - fonts-liberation
+      - fonts-ipafont-gothic
+      - fonts-wqy-zenhei
+      - fonts-tlwg-loma-otf
+      - fonts-freefont-ttf
+
       # KDE Notification Language Support
       - gimp-help-en
       - gimp-help-en-gb
