@@ -1,20 +1,10 @@
-# Preventing chrome from trying to manage the apt repo config for itself
-- name: Disable Google Chrome repo auto-configuration
-  copy:
-    dest: /etc/default/google-chrome
-    owner: root
-    group: root
-    mode: u=rw,go=r
-    content: |
-      repo_add_once="false"
-      repo_reenable_on_distupgrade="false"
-
-- name: Install the Google Chrome apt repository key
-  include_tasks: _install_key.yml
-  vars:
-    key_name: google-chrome
-    key_url: https://dl.google.com/linux/linux_signing_key.pub
-    key_fingerprint: EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796
+# Unlike other third-party repos in this role, google-chrome-stable's postinst
+# unconditionally overwrites /etc/apt/sources.list.d/google-chrome.sources (when
+# present) and /usr/share/keyrings/google-chrome.gpg on every upgrade. We
+# therefore bootstrap both files once (with GPG verification before trusting),
+# let Chrome's signed package own updates, /etc/default/google-chrome, and
+# annual subkey rotation, and verify the pinned primary key + repo constraints
+# on every run.
 
 - name: Remove legacy Google Chrome apt list
   file:
@@ -33,14 +23,194 @@
       Pin: origin dl.google.com
       Pin-Priority: 100
 
-- name: Install the Google Chrome apt repository
+- name: Check if Google Chrome apt repository keyring exists
+  stat:
+    path: /usr/share/keyrings/google-chrome.gpg
+  register: _apt_chrome_key_stat
+
+# Bootstrap only: runs on fresh hosts before google-chrome-stable installs its
+# own /usr/share/keyrings/google-chrome.gpg via postinst.
+- name: Bootstrap Google Chrome apt repository key
+  when: not _apt_chrome_key_stat.stat.exists
+  block:
+    - name: Create staging directory for Google Chrome key bootstrap
+      ansible.builtin.tempfile:
+        state: directory
+      register: _apt_chrome_key_staging
+      when: not ansible_check_mode
+
+    - name: Download Google Chrome signing key for verification
+      get_url:
+        url: https://dl.google.com/linux/linux_signing_key.pub
+        dest: "{{ _apt_chrome_key_staging.path }}/linux_signing_key.pub"
+        mode: u=rw,go=
+      when: not ansible_check_mode
+
+    - name: Read downloaded Google Chrome key metadata
+      command:
+        argv:
+          - gpg
+          - --batch
+          - --show-keys
+          - --with-colons
+          - "{{ _apt_chrome_key_staging.path }}/linux_signing_key.pub"
+      register: _apt_chrome_bootstrap_key_check
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Verify downloaded Google Chrome signing key fingerprint
+      assert:
+        that:
+          - (_apt_chrome_bootstrap_key_check.stdout_lines | select('match', '^pub:') | list | length) == 1
+          - >-
+            (_apt_chrome_bootstrap_key_check.stdout_lines | select('match', '^fpr:') | first)
+            == 'fpr:::::::::EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796:'
+        fail_msg: >-
+          Downloaded Google Chrome signing key did not match expected primary
+          fingerprint EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796.
+        quiet: true
+      when: not ansible_check_mode
+
+    - name: Ensure /usr/share/keyrings directory exists
+      file:
+        path: /usr/share/keyrings
+        state: directory
+        owner: root
+        group: root
+        mode: u=rwx,go=rx
+
+    - name: Dearmor verified Google Chrome key into /usr/share/keyrings
+      command:
+        argv:
+          - gpg
+          - --batch
+          - --dearmor
+          - --output
+          - /usr/share/keyrings/google-chrome.gpg
+          - "{{ _apt_chrome_key_staging.path | default('') }}/linux_signing_key.pub"
+        creates: /usr/share/keyrings/google-chrome.gpg
+
+    - name: Set permissions on bootstrapped Google Chrome keyring
+      file:
+        path: /usr/share/keyrings/google-chrome.gpg
+        owner: root
+        group: root
+        mode: u=rw,go=r
+      when: not ansible_check_mode
+  always:
+    - name: Remove Google Chrome key bootstrap staging directory
+      file:
+        path: "{{ _apt_chrome_key_staging.path }}"
+        state: absent
+      when: >-
+        _apt_chrome_key_staging.path is defined and
+        _apt_chrome_key_staging.path is string and
+        (_apt_chrome_key_staging.path | length > 0)
+
+- name: Check if Google Chrome apt repository file exists
+  stat:
+    path: /etc/apt/sources.list.d/google-chrome.sources
+  register: _apt_chrome_sources_stat
+
+# TODO: Remove legacy .asc migration after all workstations have run this
+# (delete this slurp task, the legacy key removal below, and simplify the
+# bootstrap/verify `when:` conditions to check `_apt_chrome_sources_stat` only).
+- name: Read existing Google Chrome apt repository file for migration check
+  slurp:
+    src: /etc/apt/sources.list.d/google-chrome.sources
+  register: _apt_chrome_sources_existing
+  when: _apt_chrome_sources_stat.stat.exists
+
+# Bootstrap only: creates .sources on fresh hosts (TODO: remove legacy .asc
+# migration branch once all workstations have migrated); afterwards
+# google-chrome-stable postinst owns this file.
+- name: Bootstrap Google Chrome apt repository
   deb822_repository:
     name: google-chrome
     state: present
     types: [deb]
-    uris: https://dl.google.com/linux/chrome/deb/
+    uris: https://dl.google.com/linux/chrome-stable/deb/
     suites: [stable]
     components: [main]
     architectures: [amd64]
-    signed_by: /etc/apt/keyrings/google-chrome.asc
+    signed_by: /usr/share/keyrings/google-chrome.gpg
+  when: >-
+    not _apt_chrome_sources_stat.stat.exists or
+    '/etc/apt/keyrings/google-chrome.asc' in (_apt_chrome_sources_existing.content | b64decode)
   notify: Refresh apt
+
+# TODO: Remove after all workstations have migrated off /etc/apt/keyrings/google-chrome.asc.
+- name: Remove legacy Google Chrome apt repository key
+  file:
+    path: /etc/apt/keyrings/google-chrome.asc
+    state: absent
+
+- name: Read Google Chrome apt repository keyring metadata
+  command:
+    argv:
+      - gpg
+      - --batch
+      - --show-keys
+      - --with-colons
+      - /usr/share/keyrings/google-chrome.gpg
+  register: _apt_chrome_key_check
+  changed_when: false
+  check_mode: false
+  when: _apt_chrome_key_stat.stat.exists or not ansible_check_mode
+
+- name: Verify Google Chrome apt repository keyring primary key
+  assert:
+    that:
+      - (_apt_chrome_key_check.stdout_lines | select('match', '^pub:') | list | length) == 1
+      - >-
+        (_apt_chrome_key_check.stdout_lines | select('match', '^fpr:') | first)
+        == 'fpr:::::::::EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796:'
+    fail_msg: >-
+      /usr/share/keyrings/google-chrome.gpg failed verification. Expected only
+      primary key EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796 (check for key rotation).
+    quiet: true
+  when: _apt_chrome_key_stat.stat.exists or not ansible_check_mode
+
+# TODO: Simplify `when:` to `_apt_chrome_sources_stat.stat.exists or not ansible_check_mode`
+# once legacy .asc migration is removed.
+- name: Read Google Chrome apt repository file for verification
+  slurp:
+    src: /etc/apt/sources.list.d/google-chrome.sources
+  register: _apt_chrome_sources_verify
+  when: >-
+    not ansible_check_mode or
+    (_apt_chrome_sources_stat.stat.exists and
+     '/etc/apt/keyrings/google-chrome.asc' not in (_apt_chrome_sources_existing.content | b64decode))
+
+# TODO: Simplify `when:` to `_apt_chrome_sources_stat.stat.exists or not ansible_check_mode`
+# once legacy .asc migration is removed.
+- name: Verify Google Chrome apt repository configuration
+  vars:
+    _apt_chrome_sources_lines: >-
+      {{ (_apt_chrome_sources_verify.content | b64decode).splitlines()
+         | reject('match', '^\s*(#|$)')
+         | list }}
+  assert:
+    that:
+      - (_apt_chrome_sources_lines | select('match', '^Types:') | list | length) == 1
+      - (_apt_chrome_sources_lines | select('match', '^Types:\s+deb$') | list | length) == 1
+      - (_apt_chrome_sources_lines | select('match', '^URIs:') | list | length) == 1
+      - >-
+        (_apt_chrome_sources_lines
+         | select('match', '^URIs:\s+https://dl\.google\.com/linux/chrome(-stable)?/deb/$')
+         | list | length) == 1
+      - (_apt_chrome_sources_lines | select('match', '^Signed-By:') | list | length) == 1
+      - >-
+        (_apt_chrome_sources_lines
+         | select('match', '^Signed-By:\s+/usr/share/keyrings/google-chrome\.gpg$')
+         | list | length) == 1
+      - (_apt_chrome_sources_lines | select('match', '^Trusted:') | list | length) == 0
+    fail_msg: >-
+      /etc/apt/sources.list.d/google-chrome.sources failed verification.
+      Expected a single deb stanza pinned to https://dl.google.com/linux/chrome(-stable)?/deb/
+      signed by /usr/share/keyrings/google-chrome.gpg without Trusted override.
+    quiet: true
+  when: >-
+    not ansible_check_mode or
+    (_apt_chrome_sources_stat.stat.exists and
+     '/etc/apt/keyrings/google-chrome.asc' not in (_apt_chrome_sources_existing.content | b64decode))
