@@ -33,13 +33,6 @@ static const uint64_t CLONE_NAMESPACE_MASK =
     CLONE_NEWCGROUP | CLONE_NEWIPC | CLONE_NEWNET | CLONE_NEWNS |
     CLONE_NEWPID | CLONE_NEWUSER | CLONE_NEWUTS;
 
-static const uint64_t BWRAP_CLONE_USER_PID =
-    CLONE_NEWNS | CLONE_NEWUSER | CLONE_NEWPID;
-static const uint64_t BWRAP_CLONE_USER_PID_NET =
-    CLONE_NEWNS | CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET;
-static const uint64_t AGY_CLONE_USER_PID_NET_UTS =
-    CLONE_NEWNS | CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET | CLONE_NEWUTS;
-
 static int allow_by_name(scmp_filter_ctx ctx, const char *syscall_name) {
   int syscall_nr = seccomp_syscall_resolve_name(syscall_name);
 
@@ -68,6 +61,12 @@ static int allow_clone_with_namespace_mask(scmp_filter_ctx ctx,
   return seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(clone), 1,
                           SCMP_A0_64(SCMP_CMP_MASKED_EQ, CLONE_NAMESPACE_MASK,
                                      namespace_bits));
+}
+
+static int allow_clone_with_newuser(scmp_filter_ctx ctx) {
+  return seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(clone), 1,
+                          SCMP_A0_64(SCMP_CMP_MASKED_EQ, CLONE_NEWUSER,
+                                     CLONE_NEWUSER));
 }
 
 static int allow_unshare_exact(scmp_filter_ctx ctx, uint64_t namespace_bits) {
@@ -103,16 +102,11 @@ static int install_bwrap_nested_rules(scmp_filter_ctx ctx) {
     return -1;
   }
 
-  if (allow_clone_with_namespace_mask(ctx, BWRAP_CLONE_USER_PID) != 0) {
-    return -1;
-  }
-
-  if (allow_clone_with_namespace_mask(ctx, BWRAP_CLONE_USER_PID_NET) != 0) {
-    return -1;
-  }
-
-  /* Antigravity CLI 1.5.24 also asks for UTS isolation in its command sandbox. */
-  if (allow_clone_with_namespace_mask(ctx, AGY_CLONE_USER_PID_NET_UTS) != 0) {
+  /* Allow nested sandboxes (bwrap, codex, agy) and userns probes that create a
+   * new unprivileged user namespace, regardless of which sibling namespaces
+   * they pair with CLONE_NEWUSER.
+   */
+  if (allow_clone_with_newuser(ctx) != 0) {
     return -1;
   }
 

@@ -22,8 +22,9 @@
     - name: Install the root-owned Antigravity CLI executable
       ansible.builtin.copy:
         src: "{{ antigravity_staging.path }}/antigravity"
-        dest: "{{ antigravity_versioned_binary }}"
+        dest: "{{ antigravity_binary_path }}"
         remote_src: true
+        follow: false
         owner: root
         group: root
         mode: '0755'

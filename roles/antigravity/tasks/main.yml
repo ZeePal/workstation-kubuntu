@@ -32,35 +32,62 @@
   vars:
     antigravity_release: "{{ antigravity_manifest.json }}"
   block:
-    - name: Ensure the managed Antigravity CLI directory exists
-      ansible.builtin.file:
-        path: "{{ antigravity_install_dir }}"
-        state: directory
-        owner: root
-        group: root
-        mode: '0755'
-
-    - name: Check for the verified Antigravity CLI release
+    - name: Check for an existing Antigravity CLI binary
       ansible.builtin.stat:
-        path: "{{ antigravity_versioned_binary }}"
+        path: "{{ antigravity_binary_path }}"
+        follow: false
         get_checksum: false
-      register: antigravity_installed
+      register: antigravity_binary_stat
+      check_mode: false
+
+    - name: Read the installed Antigravity CLI version
+      ansible.builtin.command:
+        argv:
+          - "{{ antigravity_binary_path }}"
+          - --version
+      become: true
+      become_user: "{{ USER }}"
+      register: antigravity_installed_version_cmd
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: >-
+        antigravity_binary_stat.stat.exists
+        and antigravity_binary_stat.stat.isreg
+        and antigravity_binary_stat.stat.executable
+
+    - name: Determine whether Antigravity CLI needs installation or update
+      ansible.builtin.set_fact:
+        antigravity_installed_version: "{{ (antigravity_installed_version_cmd.stdout | default('')) | trim }}"
+        antigravity_up_to_date: >-
+          {{
+            antigravity_binary_stat.stat.exists
+            and (antigravity_binary_stat.stat.isreg | default(false))
+            and (antigravity_binary_stat.stat.executable | default(false))
+            and (antigravity_installed_version_cmd.rc | default(1)) == 0
+            and (((antigravity_installed_version_cmd.stdout | default('')) | trim) is match('^[0-9]+\.[0-9]+\.[0-9]+\Z'))
+            and (((antigravity_installed_version_cmd.stdout | default('')) | trim) is version(antigravity_release.version, '>='))
+          }}
 
     - name: Stage and install the verified Antigravity CLI release
       ansible.builtin.include_tasks: install.yml
-      when: not ansible_check_mode and not antigravity_installed.stat.exists
+      when: not ansible_check_mode and not antigravity_up_to_date
 
     - name: Report the Antigravity CLI installation in check mode
       ansible.builtin.debug:
-        msg: "Would download, verify, and install Antigravity CLI {{ antigravity_release.version }}."
+        msg: >-
+          Would download, verify, and install Antigravity CLI {{ antigravity_release.version }}
+          to {{ antigravity_binary_path }}
+          ({{ 'replacing ' ~ antigravity_installed_version if antigravity_installed_version | length > 0 else 'fresh install' }}).
       changed_when: true
-      when: ansible_check_mode and not antigravity_installed.stat.exists
+      when: ansible_check_mode and not antigravity_up_to_date
 
-    - name: Expose Antigravity CLI on PATH
-      ansible.builtin.file:
-        src: "{{ antigravity_versioned_binary }}"
-        path: /usr/local/bin/agy
-        state: link
-        owner: root
-        group: root
-      when: not ansible_check_mode or antigravity_installed.stat.exists
+- name: Install Antigravity CLI AppArmor profile
+  ansible.builtin.copy:
+    src: "{{ role_path }}/files/etc/apparmor.d/antigravity-cli"
+    dest: "{{ antigravity_apparmor_profile }}"
+    owner: root
+    group: root
+    mode: u=rw,go=r
+    validate: /usr/sbin/apparmor_parser -Q -K %s
+  notify: Reload AppArmor

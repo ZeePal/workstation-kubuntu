@@ -1,4 +1,6 @@
 # Google's bootstrapper at https://antigravity.google/cli uses a rolling platform manifest.
+# Installed to /usr/local/bin/agy (root-owned) so the AppArmor userns profile only attaches
+# to a root-managed executable, and ~/.local/bin/agy stays free for agentwrap wrappers.
 antigravity_major_version: '1'
 antigravity_manifest_base: https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests
 antigravity_platform_paths:
@@ -9,5 +11,5 @@ antigravity_archive_pattern: >-
   ^{{ 'https://storage.googleapis.com/antigravity-public/antigravity-cli/' | regex_escape
       ~ (antigravity_release.version | regex_escape) ~ '-[0-9]+/'
       ~ (antigravity_platform_paths[antigravity_arch.stdout] | regex_escape) }}\Z
-antigravity_install_dir: /opt/antigravity-cli
-antigravity_versioned_binary: "{{ antigravity_install_dir }}/agy-{{ antigravity_release.sha512 }}"
+antigravity_binary_path: /usr/local/bin/agy
+antigravity_apparmor_profile: /etc/apparmor.d/antigravity-cli
