@@ -34,6 +34,10 @@
   become: true
   become_user: "{{ USER }}"
 
+- import_tasks: places.yml
+  become: true
+  become_user: "{{ USER }}"
+
 - name: Setup avatar
   copy:
     src: /usr/share/plasma/avatars/photos/Astronaut.png

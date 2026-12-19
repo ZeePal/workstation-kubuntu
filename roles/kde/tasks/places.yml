@@ -1,0 +1,77 @@
+- name: Ensure ~/.local/share exists
+  file:
+    path: "{{ HOME }}/.local/share"
+    state: directory
+    mode: "0755"
+
+- name: Add KDE Places bookmarks
+  command:
+    argv:
+      - python3
+      - -c
+      - |
+        import hashlib, json, os, sys, tempfile
+        import xml.etree.ElementTree as ET
+
+        xbel_path, places_json = sys.argv[1], sys.argv[2]
+        places = json.loads(places_json)
+
+        NS = {
+            "bookmark": "http://www.freedesktop.org/standards/desktop-bookmarks",
+            "kdepriv": "http://www.kde.org/standards/kdepriv",
+            "mime": "http://www.freedesktop.org/standards/shared-mime-info",
+        }
+        for prefix, uri in NS.items():
+            ET.register_namespace(prefix, uri)
+
+        if os.path.exists(xbel_path) and os.path.getsize(xbel_path) > 0:
+            tree = ET.parse(xbel_path)
+            root = tree.getroot()
+        else:
+            # Omit kde_places_version so KFilePlacesModel still populates default system places on first run.
+            root = ET.Element("xbel")
+            tree = ET.ElementTree(root)
+
+        existing = {
+            (b.get("href") or "").rstrip("/")
+            for b in root.findall("bookmark")
+        }
+
+        changed = False
+        for place in places:
+            href = "file://" + place["path"].rstrip("/")
+            if href in existing:
+                continue
+
+            bm = ET.SubElement(root, "bookmark", {"href": href})
+            title = ET.SubElement(bm, "title")
+            title.text = place["title"]
+
+            info = ET.SubElement(bm, "info")
+            fd_meta = ET.SubElement(info, "metadata", {"owner": "http://freedesktop.org"})
+            ET.SubElement(fd_meta, "{" + NS["bookmark"] + "}icon", {"name": place["icon"]})
+
+            kde_meta = ET.SubElement(info, "metadata", {"owner": "http://www.kde.org"})
+            bm_id = ET.SubElement(kde_meta, "ID")
+            bm_id.text = hashlib.sha1(href.encode("utf-8")).hexdigest()[:16] + "/0"
+
+            existing.add(href)
+            changed = True
+
+        if changed:
+            ET.indent(tree, space=" ")
+            xml_body = ET.tostring(root, encoding="unicode")
+            content = '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xbel>\n' + xml_body + "\n"
+            fd, tmp_path = tempfile.mkstemp(dir=os.path.dirname(xbel_path), prefix=".user-places.", suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(content)
+                os.replace(tmp_path, xbel_path)
+            except Exception:
+                os.unlink(tmp_path)
+                raise
+            print("changed")
+      - "{{ HOME }}/.local/share/user-places.xbel"
+      - "{{ kde.places | to_json }}"
+  register: kde_places_result
+  changed_when: "'changed' in kde_places_result.stdout"

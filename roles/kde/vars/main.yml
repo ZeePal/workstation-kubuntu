@@ -8,3 +8,10 @@ kde:
       - applications:signal-desktop.desktop
       - applications:org.kde.plasma-systemmonitor.desktop
       - applications:systemsettings.desktop
+  places:
+    - path: "{{ HOME }}/git"
+      title: git
+      icon: folder-git
+    - path: /tmp/phtest
+      title: phtest
+      icon: folder

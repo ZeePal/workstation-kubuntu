@@ -6,3 +6,7 @@ assert_file_contains "InputMethod=" /etc/sddm.conf
 assert_cmd kreadconfig5
 assert_output_contains "google-chrome.desktop" kreadconfig5 --file "${HOME}/.config/kdeglobals" --group General --key BrowserApplication
 assert_output_contains "10" kreadconfig5 --file "${HOME}/.config/kscreenlockerrc" --group Daemon --key Timeout
+
+assert_file "${HOME}/.local/share/user-places.xbel"
+assert_file_contains "file://${HOME}/git" "${HOME}/.local/share/user-places.xbel"
+assert_file_contains "file:///tmp/phtest" "${HOME}/.local/share/user-places.xbel"
