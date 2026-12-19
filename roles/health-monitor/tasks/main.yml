@@ -1,0 +1,142 @@
+- name: Detect virtualization for hardware-only services
+  command:
+    cmd: systemd-detect-virt --quiet
+  register: health_monitor_virt
+  check_mode: false
+  changed_when: false
+  failed_when: false
+
+
+- name: Create health-monitor directories
+  file:
+    state: directory
+    path: "{{ item }}"
+    owner: root
+    group: root
+    mode: u=rwx,go=rx
+  loop:
+    - /usr/local/libexec
+    - /etc/systemd/oomd.conf.d
+    - /etc/systemd/user/app.slice.d
+    - /etc/systemd/user/background.slice.d
+
+
+- name: Install health-monitor executable scripts
+  copy:
+    src: "{{ role_path }}/files/usr/local/libexec/{{ item }}"
+    dest: "/usr/local/libexec/{{ item }}"
+    owner: root
+    group: root
+    mode: u=rwx,go=rx
+  loop:
+    - health-notify
+    - health-smartd-notify
+    - health-watch
+    - health-check
+  notify: Restart health-watch
+
+
+- name: Configure smartd with desktop notifications and scheduled self-tests
+  copy:
+    src: "{{ role_path }}/files/etc/smartd.conf"
+    dest: /etc/smartd.conf
+    owner: root
+    group: root
+    mode: u=rw,go=r
+  notify: Restart smartmontools
+
+
+- name: Configure systemd-oomd drop-ins
+  copy:
+    src: "{{ role_path }}/files/{{ item }}"
+    dest: "/{{ item }}"
+    owner: root
+    group: root
+    mode: u=rw,go=r
+  loop:
+    - etc/systemd/oomd.conf.d/10-health-monitor.conf
+    - etc/systemd/user/app.slice.d/10-oomd.conf
+    - etc/systemd/user/background.slice.d/10-oomd.conf
+  notify:
+    - Reload systemd daemon
+    - Restart systemd-oomd
+
+
+- name: Enable sysstat background performance data collection
+  lineinfile:
+    path: /etc/default/sysstat
+    regexp: '^ENABLED='
+    line: 'ENABLED="true"'
+    create: true
+    owner: root
+    group: root
+    mode: u=rw,go=r
+  notify: Restart sysstat
+
+
+- name: Install health-watch systemd service
+  template:
+    src: etc/systemd/system/health-watch.service.j2
+    dest: /etc/systemd/system/health-watch.service
+    owner: root
+    group: root
+    mode: u=rw,go=r
+  notify:
+    - Reload systemd daemon
+    - Restart health-watch
+
+
+- name: Install health-check systemd units
+  copy:
+    src: "{{ role_path }}/files/etc/systemd/system/{{ item }}"
+    dest: "/etc/systemd/system/{{ item }}"
+    owner: root
+    group: root
+    mode: u=rw,go=r
+  loop:
+    - health-check-daily.service
+    - health-check-daily.timer
+    - health-check-weekly.service
+    - health-check-weekly.timer
+  notify: Reload systemd daemon
+
+
+- name: Flush handlers before enabling services
+  meta: flush_handlers
+
+
+- name: Enable smartmontools service
+  ansible.builtin.systemd_service:
+    name: smartmontools.service
+    enabled: true
+    state: "{{ 'started' if health_monitor_virt.rc != 0 else omit }}"
+
+
+- name: Enable and start health monitoring services and timers
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+    daemon_reload: true
+  loop:
+    - rasdaemon.service
+    - systemd-oomd.service
+    - sysstat.service
+    - sysstat-collect.timer
+    - sysstat-summary.timer
+    - health-watch.service
+    - health-check-daily.timer
+    - health-check-weekly.timer
+
+
+- name: Configure KDE free space notifier (20 GiB threshold)
+  kconfig:
+    file: ~/.config/freespacenotifierrc
+    groups: [General]
+    key: "{{ item.key }}"
+    value: "{{ item.value }}"
+  become: true
+  become_user: "{{ USER }}"
+  with_dict:
+    enableNotification: "true"
+    minimumSpace: "20480"

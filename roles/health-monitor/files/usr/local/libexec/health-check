@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""Passive periodic system health checks run by systemd timers while awake.
+
+Subcommands:
+  daily   - NVMe SMART log thresholds + failed system/user systemd units
+  weekly  - Passive sysfs battery wear check + cached fwupd firmware updates
+  all     - Run both daily and weekly checks
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import shutil
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+NOTIFY_BIN = "/usr/local/libexec/health-notify"
+
+NVME_WEAR_WARN_PCT = 80
+NVME_WEAR_CRIT_PCT = 95
+BATTERY_WARN_PCT = 75.0
+BATTERY_CRIT_PCT = 60.0
+
+
+@dataclass(frozen=True)
+class Finding:
+    urgency: str
+    title: str
+    body: str
+    icon: str = "dialog-warning"
+
+
+def evaluate_nvme_smart_log(device: str, log: dict[str, object]) -> list[Finding]:
+    """Evaluate parsed `nvme smart-log -o json` output for degradation."""
+    issues: list[str] = []
+    critical = False
+
+    crit_warn = int(log.get("critical_warning", 0) or 0)
+    if crit_warn != 0:
+        issues.append(f"critical_warning=0x{crit_warn:x}")
+        critical = True
+
+    media_errors = int(log.get("media_errors", 0) or 0)
+    if media_errors > 0:
+        issues.append(f"media_errors={media_errors}")
+        critical = True
+
+    avail_spare = log.get("avail_spare")
+    spare_thresh = log.get("spare_thresh")
+    if isinstance(avail_spare, (int, float)) and isinstance(spare_thresh, (int, float)):
+        if spare_thresh > 0 and avail_spare < spare_thresh:
+            issues.append(f"avail_spare={int(avail_spare)}% (<{int(spare_thresh)}%)")
+            critical = True
+
+    percent_used = int(log.get("percent_used", 0) or 0)
+    if percent_used >= NVME_WEAR_CRIT_PCT:
+        issues.append(f"wear={percent_used}%")
+        critical = True
+    elif percent_used >= NVME_WEAR_WARN_PCT:
+        issues.append(f"wear={percent_used}%")
+
+    if not issues:
+        return []
+
+    return [
+        Finding(
+            urgency="critical" if critical else "normal",
+            title=f"NVMe Health Alert: {device}",
+            body=", ".join(issues),
+            icon="drive-harddisk",
+        )
+    ]
+
+
+def check_nvme() -> list[Finding]:
+    """Inspect all NVMe controllers via nvme-cli; skips cleanly when none exist."""
+    nvme_bin = shutil.which("nvme")
+    if not nvme_bin:
+        return []
+
+    controllers = sorted(glob.glob("/dev/nvme[0-9]"))
+    if not controllers:
+        return []
+
+    findings: list[Finding] = []
+    for dev in controllers:
+        res = subprocess.run(
+            [nvme_bin, "smart-log", dev, "-o", "json"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            continue
+        try:
+            data = json.loads(res.stdout)
+        except json.JSONDecodeError:
+            continue
+        findings.extend(evaluate_nvme_smart_log(dev, data))
+    return findings
+
+
+def parse_failed_units_output(output: str) -> list[str]:
+    """Extract unit names from `systemctl list-units --state=failed --plain --no-legend`."""
+    units: list[str] = []
+    for line in output.splitlines():
+        parts = line.split()
+        if parts:
+            units.append(parts[0])
+    return units
+
+
+def check_failed_units() -> list[Finding]:
+    """Check both system and active user systemd managers for failed units."""
+    if not shutil.which("systemctl"):
+        return []
+
+    failed: list[str] = []
+
+    sys_res = subprocess.run(
+        ["systemctl", "list-units", "--state=failed", "--plain", "--no-legend", "--no-pager"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if sys_res.returncode == 0:
+        failed.extend(parse_failed_units_output(sys_res.stdout))
+
+    if os.geteuid() == 0 and shutil.which("loginctl") and shutil.which("runuser"):
+        users_res = subprocess.run(
+            ["loginctl", "list-users", "--no-legend"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        for line in users_res.stdout.splitlines():
+            parts = line.split()
+            if len(parts) < 2:
+                continue
+            uid, user = parts[0], parts[1]
+            bus = f"/run/user/{uid}/bus"
+            if not uid.isdigit() or int(uid) < 1000 or not os.path.exists(bus):
+                continue
+            usr_res = subprocess.run(
+                [
+                    "runuser",
+                    "-u",
+                    user,
+                    "--",
+                    "env",
+                    f"XDG_RUNTIME_DIR=/run/user/{uid}",
+                    f"DBUS_SESSION_BUS_ADDRESS=unix:path={bus}",
+                    "systemctl",
+                    "--user",
+                    "list-units",
+                    "--state=failed",
+                    "--plain",
+                    "--no-legend",
+                    "--no-pager",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if usr_res.returncode == 0:
+                failed.extend(f"{user}:{u}" for u in parse_failed_units_output(usr_res.stdout))
+
+    if not failed:
+        return []
+
+    preview = ", ".join(failed[:5])
+    if len(failed) > 5:
+        preview += f" (+{len(failed) - 5} more)"
+    return [
+        Finding(
+            urgency="high",
+            title=f"Failed Systemd Units ({len(failed)})",
+            body=preview,
+            icon="dialog-warning",
+        )
+    ]
+
+
+def evaluate_battery_dir(bat_dir: Path) -> Finding | None:
+    """Read passive sysfs capacity counters (no discharge test) and check wear."""
+    for full_name, design_name in (("energy_full", "energy_full_design"), ("charge_full", "charge_full_design")):
+        full_path = bat_dir / full_name
+        design_path = bat_dir / design_name
+        if not (full_path.is_file() and design_path.is_file()):
+            continue
+        try:
+            full = int(full_path.read_text(encoding="utf-8").strip())
+            design = int(design_path.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            return None
+        if design <= 0 or full <= 0:
+            return None
+        health_pct = (full / design) * 100.0
+        if health_pct < BATTERY_CRIT_PCT:
+            return Finding(
+                urgency="high",
+                title=f"Battery Health Critical ({bat_dir.name})",
+                body=f"Full charge capacity is {health_pct:.1f}% of design capacity",
+                icon="battery-caution",
+            )
+        if health_pct < BATTERY_WARN_PCT:
+            return Finding(
+                urgency="normal",
+                title=f"Battery Wear Warning ({bat_dir.name})",
+                body=f"Full charge capacity is {health_pct:.1f}% of design capacity",
+                icon="battery-low",
+            )
+        return None
+    return None
+
+
+def check_battery(power_supply_root: Path = Path("/sys/class/power_supply")) -> list[Finding]:
+    """Check all BAT* sysfs entries; skips silently on desktops/VMs."""
+    if not power_supply_root.is_dir():
+        return []
+    findings: list[Finding] = []
+    for entry in sorted(power_supply_root.glob("BAT*")):
+        finding = evaluate_battery_dir(entry)
+        if finding is not None:
+            findings.append(finding)
+    return findings
+
+
+def evaluate_fwupd_updates(data: dict[str, object]) -> list[Finding]:
+    """Extract pending firmware update device names from `fwupdmgr get-updates --json`."""
+    devices = data.get("Devices")
+    if not isinstance(devices, list):
+        return []
+
+    updatable: list[str] = []
+    for dev in devices:
+        if not isinstance(dev, dict):
+            continue
+        releases = dev.get("Releases")
+        if isinstance(releases, list) and releases:
+            name = str(dev.get("Name") or dev.get("DeviceId") or "unknown")
+            updatable.append(name)
+
+    if not updatable:
+        return []
+
+    preview = ", ".join(updatable[:4])
+    if len(updatable) > 4:
+        preview += f" (+{len(updatable) - 4} more)"
+    return [
+        Finding(
+            urgency="low",
+            title=f"Firmware Updates Available ({len(updatable)})",
+            body=f"{preview}. Run: fwupdmgr get-updates",
+            icon="system-software-update",
+        )
+    ]
+
+
+def check_firmware() -> list[Finding]:
+    """Check cached fwupd metadata for available firmware updates."""
+    fwupdmgr = shutil.which("fwupdmgr")
+    if not fwupdmgr:
+        return []
+
+    res = subprocess.run(
+        [fwupdmgr, "get-updates", "--json", "--no-unreported-check", "--no-metadata-check"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    # fwupdmgr returns exit code 2 when no updates are available.
+    if res.returncode != 0 or not res.stdout.strip():
+        return []
+    try:
+        data = json.loads(res.stdout)
+    except json.JSONDecodeError:
+        return []
+    return evaluate_fwupd_updates(data)
+
+
+def dispatch_finding(finding: Finding, dry_run: bool = False) -> None:
+    """Send finding via health-notify, or print when running with --dry-run."""
+    if dry_run:
+        print(f"[{finding.urgency}] {finding.title}: {finding.body}")
+        return
+    subprocess.run(
+        [NOTIFY_BIN, finding.urgency, finding.title, finding.body, finding.icon],
+        check=False,
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Passive workstation health checks")
+    parser.add_argument("scope", choices=("daily", "weekly", "all"))
+    parser.add_argument("--dry-run", action="store_true", help="Print findings instead of notifying")
+    args = parser.parse_args(argv)
+
+    findings: list[Finding] = []
+    if args.scope in ("daily", "all"):
+        findings.extend(check_nvme())
+        findings.extend(check_failed_units())
+    if args.scope in ("weekly", "all"):
+        findings.extend(check_battery())
+        findings.extend(check_firmware())
+
+    for finding in findings:
+        dispatch_finding(finding, dry_run=args.dry_run)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

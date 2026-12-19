@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily passive health check timer (runs only while awake)
+
+[Timer]
+OnBootSec=3min
+OnCalendar=daily
+RandomizedDelaySec=15min
+Persistent=true
+WakeSystem=false
+
+[Install]
+WantedBy=timers.target

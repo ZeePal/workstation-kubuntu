@@ -1,0 +1,9 @@
+[Unit]
+Description=Weekly passive battery wear and firmware update check
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/health-check weekly
+Nice=10
+IOSchedulingClass=idle
+PrivateTmp=yes

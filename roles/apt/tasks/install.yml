@@ -128,6 +128,13 @@
       - libgbm1
       - xclip
 
+      # Hardware & system health monitoring
+      - libnotify-bin
+      - nvme-cli
+      - rasdaemon
+      - smartmontools
+      - systemd-oomd
+
       # Playwright Chromium headless shell
       - libatk-bridge2.0-0t64
       - libatk1.0-0t64

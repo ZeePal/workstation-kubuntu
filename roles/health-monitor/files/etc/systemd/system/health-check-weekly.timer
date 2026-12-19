@@ -1,0 +1,11 @@
+[Unit]
+Description=Weekly passive health check timer (runs only while awake)
+
+[Timer]
+OnCalendar=weekly
+RandomizedDelaySec=30min
+Persistent=true
+WakeSystem=false
+
+[Install]
+WantedBy=timers.target

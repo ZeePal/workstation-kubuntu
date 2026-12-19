@@ -1,0 +1,18 @@
+[Unit]
+Description=Event-driven kernel, hardware, and PSI health watcher
+After=systemd-journald.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/libexec/health-watch{{ '' if (health_monitor_psi_io | bool) else ' --no-psi-io' }}
+Restart=on-failure
+RestartSec=5s
+
+# Lowest scheduling priority; blocks in poll() with zero periodic wakeups.
+Nice=10
+IOSchedulingClass=idle
+ProtectSystem=strict
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

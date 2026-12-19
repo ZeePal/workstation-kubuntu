@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily passive NVMe SMART and failed systemd unit health check
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/health-check daily
+Nice=10
+IOSchedulingClass=idle
+PrivateTmp=yes

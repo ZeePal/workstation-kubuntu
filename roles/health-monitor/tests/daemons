@@ -1,0 +1,28 @@
+# Verify health-monitor scripts, configs, KDE free-space threshold, and daemons
+for pkg in nvme-cli rasdaemon smartmontools systemd-oomd libnotify-bin sysstat; do
+    assert_dpkg_installed "$pkg"
+done
+
+for bin in health-notify health-smartd-notify health-watch health-check; do
+    assert_executable "/usr/local/libexec/${bin}"
+done
+
+assert_file_contains "health-smartd-notify" /etc/smartd.conf
+assert_file_contains "DefaultMemoryPressureDurationSec=30s" /etc/systemd/oomd.conf.d/10-health-monitor.conf
+assert_file_contains "ManagedOOMMemoryPressure=kill" /etc/systemd/user/app.slice.d/10-oomd.conf
+assert_file_contains "ManagedOOMMemoryPressure=kill" /etc/systemd/user/background.slice.d/10-oomd.conf
+assert_file_contains 'ENABLED="true"' /etc/default/sysstat
+
+assert_output_contains "20480" kreadconfig5 --file "${HOME}/.config/freespacenotifierrc" --group General --key minimumSpace
+assert_output_contains "true" kreadconfig5 --file "${HOME}/.config/freespacenotifierrc" --group General --key enableNotification
+
+for unit in rasdaemon.service systemd-oomd.service sysstat.service sysstat-collect.timer sysstat-summary.timer health-watch.service health-check-daily.timer health-check-weekly.timer; do
+    assert_service_active "$unit"
+done
+
+if ! systemd-detect-virt --quiet; then
+    assert_service_active smartmontools.service
+fi
+
+# Dry-run passive checks should succeed cleanly regardless of hardware (VM or bare metal).
+/usr/local/libexec/health-check all --dry-run >/dev/null

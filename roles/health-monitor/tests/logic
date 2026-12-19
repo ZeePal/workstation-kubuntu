@@ -1,0 +1,3 @@
+# Run focused unit tests for health-watch and health-check evaluation logic
+TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+python3 -m unittest discover -s "${TEST_DIR}/unit" -p "test_*.py" -v

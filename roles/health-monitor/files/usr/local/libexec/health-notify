@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Send a system health notification to active graphical sessions and journald.
+# Usage: health-notify <low|normal|high|critical> <title> <body> [icon]
+set -euo pipefail
+
+if [[ $# -lt 3 || $# -gt 4 ]]; then
+    echo "Usage: $(basename "$0") <low|normal|high|critical> <title> <body> [icon]" >&2
+    exit 2
+fi
+
+SEVERITY="$1"
+TITLE="$2"
+BODY="$3"
+ICON="${4:-}"
+
+# Plasma hides D-Bus "low" from notification history by default; use D-Bus "normal"
+# with explicit expire-time for low/normal/high, and D-Bus "critical" (sticky) for critical.
+case "$SEVERITY" in
+    low)
+        DBUS_URGENCY="normal"
+        EXPIRE_MS="5000"
+        SYSLOG_PRIO="user.info"
+        ICON="${ICON:-dialog-information}"
+        ;;
+    normal)
+        DBUS_URGENCY="normal"
+        EXPIRE_MS="15000"
+        SYSLOG_PRIO="user.warning"
+        ICON="${ICON:-dialog-warning}"
+        ;;
+    high)
+        DBUS_URGENCY="normal"
+        EXPIRE_MS="60000"
+        SYSLOG_PRIO="user.warning"
+        ICON="${ICON:-dialog-warning}"
+        ;;
+    critical)
+        DBUS_URGENCY="critical"
+        EXPIRE_MS="0"
+        SYSLOG_PRIO="user.err"
+        ICON="${ICON:-dialog-error}"
+        ;;
+    *)
+        echo "ERROR: invalid severity '${SEVERITY}' (expected low, normal, high, or critical)" >&2
+        exit 2
+        ;;
+esac
+
+# Always persist to journald even if headless or locked.
+logger -t health-monitor -p "$SYSLOG_PRIO" -- "${TITLE}: ${BODY}" || true
+
+command -v notify-send >/dev/null 2>&1 || exit 0
+
+if [[ "${EUID}" -ne 0 ]]; then
+    timeout 5s notify-send \
+        --app-name="System Health" \
+        --urgency="$DBUS_URGENCY" \
+        --expire-time="$EXPIRE_MS" \
+        --icon="$ICON" \
+        -- "$TITLE" "$BODY" >/dev/null 2>&1 || true
+    exit 0
+fi
+
+command -v loginctl >/dev/null 2>&1 || exit 0
+
+declare -A NOTIFIED_UIDS=()
+while read -r sid _uid _user _rest; do
+    [[ -n "$sid" ]] || continue
+
+    sess_type="$(loginctl show-session "$sid" -p Type --value 2>/dev/null || true)"
+    sess_state="$(loginctl show-session "$sid" -p State --value 2>/dev/null || true)"
+    case "$sess_type" in
+        x11|wayland) ;;
+        *) continue ;;
+    esac
+    case "$sess_state" in
+        active|online) ;;
+        *) continue ;;
+    esac
+
+    uid="$(loginctl show-session "$sid" -p User --value 2>/dev/null || true)"
+    user="$(loginctl show-session "$sid" -p Name --value 2>/dev/null || true)"
+    [[ -n "$uid" && -n "$user" && "$uid" -ge 1000 ]] || continue
+    [[ -z "${NOTIFIED_UIDS[$uid]:-}" ]] || continue
+
+    bus="/run/user/${uid}/bus"
+    [[ -S "$bus" ]] || continue
+    NOTIFIED_UIDS[$uid]=1
+
+    timeout 5s runuser -u "$user" -- env \
+        "XDG_RUNTIME_DIR=/run/user/${uid}" \
+        "DBUS_SESSION_BUS_ADDRESS=unix:path=${bus}" \
+        notify-send \
+            --app-name="System Health" \
+            --urgency="$DBUS_URGENCY" \
+            --expire-time="$EXPIRE_MS" \
+            --icon="$ICON" \
+            -- "$TITLE" "$BODY" >/dev/null 2>&1 || true
+done < <(loginctl list-sessions --no-legend 2>/dev/null || true)

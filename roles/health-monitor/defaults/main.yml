@@ -1,0 +1,3 @@
+# Set to false to disable /proc/pressure/io stall alerts (e.g. if a kernel/GPU driver
+# inflates io_schedule() stalls without real disk pressure).
+health_monitor_psi_io: true

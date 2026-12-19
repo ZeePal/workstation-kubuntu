@@ -1,0 +1,457 @@
+#!/usr/bin/env python3
+"""Event-driven kernel, hardware, OOM, and PSI health watcher.
+
+Zero polling: blocks in select.poll() on a live journalctl stream plus Linux
+kernel PSI trigger file descriptors (POLLPRI). Wakes only when matching kernel
+events occur or when sustained IO/memory pressure crosses kernel thresholds.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import select
+import signal
+import subprocess
+import sys
+import time
+from collections import Counter, deque
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+NOTIFY_BIN = "/usr/local/libexec/health-notify"
+
+# Generic kernel log flood parameters (warnings and above: priority <= 4).
+FLOOD_WINDOW_SEC = 60.0
+FLOOD_THRESHOLD = 50
+FLOOD_MAX_PRIORITY = 4
+
+# Per-key notification cooldown to prevent alert fatigue.
+COOLDOWN_SEC = 1800.0
+
+# Native kernel PSI triggers: >=20% stall over a 10s window, debounced to 3 hits in 60s.
+PSI_WINDOW_US = 10_000_000
+PSI_STALL_US = 2_000_000
+PSI_SUSTAIN_WINDOW_SEC = 60.0
+PSI_SUSTAIN_HITS = 3
+
+PSI_WATCHES: tuple[tuple[str, str, str, str, str], ...] = (
+    ("psi_io", "/proc/pressure/io", "full", "Sustained IO stall", "normal"),
+    ("psi_memory", "/proc/pressure/memory", "some", "Sustained memory pressure", "high"),
+)
+
+# Extract a generic source prefix from kernel log lines (e.g. "nvme0:", "pcieport 0000:..:").
+RE_SOURCE_PREFIX = re.compile(r"^\s*([A-Za-z0-9_.-]+)(?:\s+[^:]{0,40})?:")
+
+
+@dataclass(frozen=True)
+class Alert:
+    key: str
+    urgency: str
+    title: str
+    body: str
+    icon: str = "dialog-warning"
+
+
+@dataclass(frozen=True)
+class PatternRule:
+    key: str
+    title: str
+    regex: re.Pattern[str]
+    urgency: str = "critical"
+    icon: str = "dialog-error"
+    min_hits: int = 1
+    window_sec: float = 60.0
+
+
+# Generic hardware, storage, filesystem, GPU, thermal, and OOM error signatures.
+PATTERN_RULES: tuple[PatternRule, ...] = (
+    PatternRule(
+        key="pcie_aer_uncorrectable",
+        title="PCIe Uncorrectable/Fatal Error",
+        regex=re.compile(r"PCIe Bus Error.*(?:Uncorrectable|Fatal)|AER:.*(?:Uncorrectable|Fatal)", re.IGNORECASE),
+    ),
+    PatternRule(
+        key="pcie_aer_correctable",
+        title="Repeated PCIe Correctable Errors",
+        regex=re.compile(r"PCIe Bus Error.*Corrected|AER:.*Corrected", re.IGNORECASE),
+        urgency="high",
+        icon="dialog-warning",
+        min_hits=5,
+        window_sec=60.0,
+    ),
+    PatternRule(
+        key="hw_mce",
+        title="CPU/Memory Hardware Error",
+        regex=re.compile(r"mce:.*Hardware Error|Machine check events logged|EDAC\b.*Error", re.IGNORECASE),
+    ),
+    PatternRule(
+        key="storage_io",
+        title="Storage I/O Error",
+        regex=re.compile(
+            r"\bI/O error, dev\b|\bblk_update_request:.*error|"
+            r"\bnvme\d+.*(?:I/O error|controller is down|resetting controller|I/O tag .* timed out|fatal status)|"
+            r"\bata\d+.*(?:exception Emask|hard resetting link|failed command)",
+            re.IGNORECASE,
+        ),
+        icon="drive-harddisk",
+    ),
+    PatternRule(
+        key="fs_error",
+        title="Filesystem Error",
+        regex=re.compile(
+            r"\b(?:EXT4|BTRFS|XFS|F2FS)-fs\b.*(?:error|corrupt|abort)|Remounting filesystem read-only",
+            re.IGNORECASE,
+        ),
+        icon="drive-harddisk",
+    ),
+    PatternRule(
+        key="gpu_hang",
+        title="GPU Hang or Reset",
+        regex=re.compile(r"\bGPU HANG\b|\bring\s+\S+\s+timeout\b|\bdrm:.*ERROR.*(?:hang|reset|wedged)", re.IGNORECASE),
+        urgency="high",
+        icon="dialog-warning",
+    ),
+    PatternRule(
+        key="thermal_throttle",
+        title="CPU Thermal Throttling",
+        regex=re.compile(r"(?:Package|Core) temperature above threshold,\s*cpu clock throttled", re.IGNORECASE),
+        urgency="critical",
+        icon="dialog-error",
+    ),
+    PatternRule(
+        key="oom_kill",
+        title="Out-of-Memory Kill",
+        regex=re.compile(r"Out of memory: Killed process|\bKilled\s+\S+\s+due to memory pressure", re.IGNORECASE),
+        urgency="high",
+        icon="dialog-warning",
+    ),
+)
+
+
+def decode_journal_message(raw: object) -> str:
+    """Decode journald MESSAGE field (string or byte-array list)."""
+    if isinstance(raw, str):
+        return raw.strip()
+    if isinstance(raw, list):
+        try:
+            return bytes(int(b) & 0xFF for b in raw).decode("utf-8", errors="replace").strip()
+        except (TypeError, ValueError):
+            return ""
+    return ""
+
+
+def parse_priority(raw: object, default: int = 6) -> int:
+    """Parse journald PRIORITY field to an integer syslog level (0..7)."""
+    try:
+        return int(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+
+
+def extract_source(message: str) -> str:
+    """Extract a short generic source identifier from a kernel log line."""
+    match = RE_SOURCE_PREFIX.match(message)
+    if match:
+        return match.group(1)
+    return "kernel"
+
+
+def truncate(text: str, limit: int = 180) -> str:
+    """Trim noisy log lines for readable desktop notifications."""
+    clean = " ".join(text.split())
+    if len(clean) <= limit:
+        return clean
+    return clean[: limit - 3] + "..."
+
+
+def read_psi_summary(path: str, kind: str) -> str:
+    """Read current avg10/avg60 percentages from /proc/pressure/<resource>."""
+    try:
+        for line in Path(path).read_text(encoding="utf-8").splitlines():
+            if line.startswith(f"{kind} "):
+                parts = dict(item.split("=", 1) for item in line.split()[1:] if "=" in item)
+                return f"{kind} avg10={parts.get('avg10', '?')}%, avg60={parts.get('avg60', '?')}%"
+    except OSError:
+        pass
+    return f"{kind} stall threshold exceeded"
+
+
+class EventEvaluator:
+    """Stateful alert evaluator with sliding windows and per-key cooldowns."""
+
+    def __init__(
+        self,
+        cooldown_sec: float = COOLDOWN_SEC,
+        flood_window_sec: float = FLOOD_WINDOW_SEC,
+        flood_threshold: int = FLOOD_THRESHOLD,
+        psi_sustain_window_sec: float = PSI_SUSTAIN_WINDOW_SEC,
+        psi_sustain_hits: int = PSI_SUSTAIN_HITS,
+    ) -> None:
+        self.cooldown_sec = cooldown_sec
+        self.flood_window_sec = flood_window_sec
+        self.flood_threshold = flood_threshold
+        self.psi_sustain_window_sec = psi_sustain_window_sec
+        self.psi_sustain_hits = psi_sustain_hits
+
+        self._last_alert: dict[str, float] = {}
+        self._flood_events: deque[tuple[float, str, str]] = deque()
+        self._rule_hits: dict[str, deque[float]] = {}
+        self._psi_hits: dict[str, deque[float]] = {}
+
+    def _allow_alert(self, key: str, now: float) -> bool:
+        prev = self._last_alert.get(key)
+        if prev is not None and (now - prev) < self.cooldown_sec:
+            return False
+        self._last_alert[key] = now
+        return True
+
+    def process_journal_entry(self, entry: dict[str, object], now: float) -> list[Alert]:
+        """Evaluate one parsed journald JSON record and return any alerts to fire."""
+        message = decode_journal_message(entry.get("MESSAGE"))
+        if not message:
+            return []
+
+        transport = str(entry.get("_TRANSPORT", ""))
+        unit = str(entry.get("_SYSTEMD_UNIT", ""))
+        priority = parse_priority(entry.get("PRIORITY"))
+        alerts: list[Alert] = []
+
+        if unit == "rasdaemon.service" and priority <= 4:
+            if self._allow_alert("rasdaemon", now):
+                alerts.append(
+                    Alert(
+                        key="rasdaemon",
+                        urgency="critical",
+                        title="Hardware RAS Error (rasdaemon)",
+                        body=truncate(message),
+                        icon="dialog-error",
+                    )
+                )
+            return alerts
+
+        for rule in PATTERN_RULES:
+            if not rule.regex.search(message):
+                continue
+            hits = self._rule_hits.setdefault(rule.key, deque())
+            hits.append(now)
+            cutoff = now - rule.window_sec
+            while hits and hits[0] < cutoff:
+                hits.popleft()
+            if len(hits) >= rule.min_hits and self._allow_alert(rule.key, now):
+                alerts.append(
+                    Alert(
+                        key=rule.key,
+                        urgency=rule.urgency,
+                        title=rule.title,
+                        body=truncate(message),
+                        icon=rule.icon,
+                    )
+                )
+            break
+
+        if transport == "kernel" and priority <= FLOOD_MAX_PRIORITY:
+            source = extract_source(message)
+            self._flood_events.append((now, source, message))
+            cutoff = now - self.flood_window_sec
+            while self._flood_events and self._flood_events[0][0] < cutoff:
+                self._flood_events.popleft()
+
+            if len(self._flood_events) >= self.flood_threshold:
+                counts = Counter(src for _, src, _ in self._flood_events)
+                top_source, top_count = counts.most_common(1)[0]
+                sample = next(msg for _, src, msg in reversed(self._flood_events) if src == top_source)
+                flood_key = f"kernel_flood:{top_source}"
+                if self._allow_alert(flood_key, now):
+                    alerts.append(
+                        Alert(
+                            key=flood_key,
+                            urgency="critical",
+                            title=f"Kernel Log Flood ({top_source})",
+                            body=f"{len(self._flood_events)} warn/err lines in {int(self.flood_window_sec)}s "
+                            f"({top_count} from {top_source}): {truncate(sample, 120)}",
+                            icon="dialog-error",
+                        )
+                    )
+
+        return alerts
+
+    def process_psi_trigger(
+        self,
+        key: str,
+        title: str,
+        summary: str,
+        now: float,
+        urgency: str = "high",
+    ) -> list[Alert]:
+        """Debounce kernel PSI trigger events before alerting on sustained stalls."""
+        hits = self._psi_hits.setdefault(key, deque())
+        hits.append(now)
+        cutoff = now - self.psi_sustain_window_sec
+        while hits and hits[0] < cutoff:
+            hits.popleft()
+
+        if len(hits) >= self.psi_sustain_hits and self._allow_alert(key, now):
+            return [
+                Alert(
+                    key=key,
+                    urgency=urgency,
+                    title=title,
+                    body=f"{summary} (sustained >{int(self.psi_sustain_window_sec / 2)}s)",
+                    icon="dialog-warning",
+                )
+            ]
+        return []
+
+
+def dispatch_alert(alert: Alert) -> None:
+    """Forward alert to health-notify without blocking the event loop."""
+    subprocess.run(
+        [NOTIFY_BIN, alert.urgency, alert.title, alert.body, alert.icon],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+
+def active_psi_watches(enable_psi_io: bool = True) -> tuple[tuple[str, str, str, str, str], ...]:
+    """Return enabled PSI watch specs."""
+    if enable_psi_io:
+        return PSI_WATCHES
+    return tuple(w for w in PSI_WATCHES if w[0] != "psi_io")
+
+
+def register_psi_triggers(
+    poller: select.poll,
+    enable_psi_io: bool = True,
+) -> dict[int, tuple[str, str, str, str, str]]:
+    """Open and register kernel PSI triggers on /proc/pressure/{io,memory}."""
+    registered: dict[int, tuple[str, str, str, str, str]] = {}
+    for key, path, kind, title, urgency in active_psi_watches(enable_psi_io=enable_psi_io):
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+            spec = f"{kind} {PSI_STALL_US} {PSI_WINDOW_US}\x00".encode("ascii")
+            os.write(fd, spec)
+            poller.register(fd, select.POLLPRI | select.POLLERR)
+            registered[fd] = (key, path, kind, title, urgency)
+        except OSError as exc:
+            print(f"health-watch: skipping PSI trigger {path} ({exc})", file=sys.stderr, flush=True)
+    return registered
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Event-driven kernel, hardware, and PSI health watcher")
+    parser.add_argument(
+        "--no-psi-io",
+        action="store_true",
+        help="Disable /proc/pressure/io stall monitoring",
+    )
+    return parser.parse_args(argv)
+
+
+def run_watch(
+    notify_fn: Callable[[Alert], None] = dispatch_alert,
+    enable_psi_io: bool = True,
+) -> int:
+    """Main event loop multiplexing journald and kernel PSI triggers."""
+    evaluator = EventEvaluator()
+    poller = select.poll()
+
+    journal_cmd = [
+        "journalctl",
+        "--follow",
+        "--lines=0",
+        "--output=json",
+        "--no-pager",
+        "_TRANSPORT=kernel",
+        "+",
+        "_SYSTEMD_UNIT=systemd-oomd.service",
+        "+",
+        "_SYSTEMD_UNIT=rasdaemon.service",
+    ]
+    proc = subprocess.Popen(
+        journal_cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    assert proc.stdout is not None
+    journal_fd = proc.stdout.fileno()
+    os.set_blocking(journal_fd, False)
+    poller.register(journal_fd, select.POLLIN | select.POLLHUP | select.POLLERR)
+
+    psi_fds = register_psi_triggers(poller, enable_psi_io=enable_psi_io)
+    running = True
+
+    def _stop(_signum: int, _frame: object) -> None:
+        nonlocal running
+        running = False
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+
+    buf = b""
+    try:
+        while running:
+            try:
+                events = poller.poll()
+            except InterruptedError:
+                continue
+
+            now = time.monotonic()
+            for fd, revents in events:
+                if fd == journal_fd:
+                    if revents & select.POLLIN:
+                        while True:
+                            try:
+                                chunk = os.read(journal_fd, 65536)
+                            except BlockingIOError:
+                                break
+                            if not chunk:
+                                running = False
+                                break
+                            buf += chunk
+                            while b"\n" in buf:
+                                raw_line, buf = buf.split(b"\n", 1)
+                                if not raw_line:
+                                    continue
+                                try:
+                                    entry = json.loads(raw_line.decode("utf-8", errors="replace"))
+                                except json.JSONDecodeError:
+                                    continue
+                                for alert in evaluator.process_journal_entry(entry, now):
+                                    notify_fn(alert)
+                    if revents & (select.POLLHUP | select.POLLERR):
+                        running = False
+                elif fd in psi_fds:
+                    key, path, kind, title, urgency = psi_fds[fd]
+                    if revents & select.POLLPRI:
+                        summary = read_psi_summary(path, kind)
+                        for alert in evaluator.process_psi_trigger(key, title, summary, now, urgency=urgency):
+                            notify_fn(alert)
+                    elif revents & select.POLLERR:
+                        poller.unregister(fd)
+                        os.close(fd)
+                        del psi_fds[fd]
+    finally:
+        for fd in list(psi_fds):
+            try:
+                poller.unregister(fd)
+            except KeyError:
+                pass
+            os.close(fd)
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+    return 0 if proc.returncode in (0, -signal.SIGTERM, None) else 1
+
+
+if __name__ == "__main__":
+    cli_args = parse_args()
+    raise SystemExit(run_watch(enable_psi_io=not cli_args.no_psi_io))
