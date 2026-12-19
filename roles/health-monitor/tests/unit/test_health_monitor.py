@@ -115,6 +115,48 @@ class TestHealthWatch(unittest.TestCase):
         self.assertTrue(health_watch.parse_args(["--no-psi-io"]).no_psi_io)
         self.assertFalse(health_watch.parse_args([]).no_psi_io)
 
+    def test_sysfs_thermal_throttle_delta_and_cooldown(self) -> None:
+        ev = health_watch.EventEvaluator(
+            cooldown_sec=1800,
+            thermal_delta_count_threshold=10,
+            thermal_delta_time_ms_threshold=500,
+        )
+        # First sample only establishes baseline (no alert on pre-existing boot counters).
+        self.assertEqual(ev.process_thermal_sample(64338, 896007, now=100.0), [])
+        # Small isolated spike stays silent.
+        self.assertEqual(ev.process_thermal_sample(64341, 896050, now=160.0), [])
+        # Sustained throttling crosses threshold and alerts once.
+        alerts = ev.process_thermal_sample(64431, 897050, now=220.0)
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0].key, "thermal_throttle")
+        self.assertEqual(alerts[0].urgency, "critical")
+        self.assertIn("90x", alerts[0].body)
+        self.assertIn("1.0s", alerts[0].body)
+        # Suppressed during cooldown.
+        self.assertEqual(ev.process_thermal_sample(64600, 899000, now=280.0), [])
+        # Counter reset after suspend/hotplug does not alert.
+        self.assertEqual(ev.process_thermal_sample(0, 0, now=2100.0), [])
+
+    def test_find_thermal_counter_paths_prefers_package_then_core(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertIsNone(health_watch.find_thermal_counter_paths(root))
+
+            (root / "core_throttle_count").write_text("12\n", encoding="utf-8")
+            found = health_watch.find_thermal_counter_paths(root)
+            self.assertIsNotNone(found)
+            assert found is not None
+            self.assertEqual(found[0], "core")
+            self.assertIsNone(found[2])
+
+            (root / "package_throttle_count").write_text("50\n", encoding="utf-8")
+            (root / "package_throttle_total_time_ms").write_text("1200\n", encoding="utf-8")
+            found_pkg = health_watch.find_thermal_counter_paths(root)
+            self.assertIsNotNone(found_pkg)
+            assert found_pkg is not None
+            self.assertEqual(found_pkg[0], "package")
+            self.assertEqual(found_pkg[2], root / "package_throttle_total_time_ms")
+
 
 class TestHealthCheck(unittest.TestCase):
     def test_nvme_smart_log_evaluation(self) -> None:

@@ -38,6 +38,12 @@ PSI_STALL_US = 2_000_000
 PSI_SUSTAIN_WINDOW_SEC = 60.0
 PSI_SUSTAIN_HITS = 3
 
+# Low-overhead sysfs thermal throttle delta check (some kernels don't log therm_throt to dmesg).
+THERMAL_SYSFS_DIR = Path("/sys/devices/system/cpu/cpu0/thermal_throttle")
+THERMAL_POLL_INTERVAL_SEC = 60.0
+THERMAL_DELTA_COUNT_THRESHOLD = 10
+THERMAL_DELTA_TIME_MS_THRESHOLD = 500
+
 PSI_WATCHES: tuple[tuple[str, str, str, str, str], ...] = (
     ("psi_io", "/proc/pressure/io", "full", "Sustained IO stall", "normal"),
     ("psi_memory", "/proc/pressure/memory", "some", "Sustained memory pressure", "high"),
@@ -180,6 +186,28 @@ def read_psi_summary(path: str, kind: str) -> str:
     return f"{kind} stall threshold exceeded"
 
 
+def find_thermal_counter_paths(
+    sysfs_dir: Path = THERMAL_SYSFS_DIR,
+) -> tuple[str, Path, Path | None] | None:
+    """Return (scope, count_path, total_time_ms_path) for sysfs thermal throttling, or None."""
+    for scope in ("package", "core"):
+        count_path = sysfs_dir / f"{scope}_throttle_count"
+        if count_path.is_file():
+            time_path = sysfs_dir / f"{scope}_throttle_total_time_ms"
+            return scope, count_path, time_path if time_path.is_file() else None
+    return None
+
+
+def read_sysfs_int(path: Path | None) -> int | None:
+    """Read an integer counter from a sysfs file, or None if unavailable."""
+    if path is None:
+        return None
+    try:
+        return int(path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+
+
 class EventEvaluator:
     """Stateful alert evaluator with sliding windows and per-key cooldowns."""
 
@@ -190,17 +218,22 @@ class EventEvaluator:
         flood_threshold: int = FLOOD_THRESHOLD,
         psi_sustain_window_sec: float = PSI_SUSTAIN_WINDOW_SEC,
         psi_sustain_hits: int = PSI_SUSTAIN_HITS,
+        thermal_delta_count_threshold: int = THERMAL_DELTA_COUNT_THRESHOLD,
+        thermal_delta_time_ms_threshold: int = THERMAL_DELTA_TIME_MS_THRESHOLD,
     ) -> None:
         self.cooldown_sec = cooldown_sec
         self.flood_window_sec = flood_window_sec
         self.flood_threshold = flood_threshold
         self.psi_sustain_window_sec = psi_sustain_window_sec
         self.psi_sustain_hits = psi_sustain_hits
+        self.thermal_delta_count_threshold = thermal_delta_count_threshold
+        self.thermal_delta_time_ms_threshold = thermal_delta_time_ms_threshold
 
         self._last_alert: dict[str, float] = {}
         self._flood_events: deque[tuple[float, str, str]] = deque()
         self._rule_hits: dict[str, deque[float]] = {}
         self._psi_hits: dict[str, deque[float]] = {}
+        self._last_thermal: tuple[int, int | None, float] | None = None
 
     def _allow_alert(self, key: str, now: float) -> bool:
         prev = self._last_alert.get(key)
@@ -306,6 +339,50 @@ class EventEvaluator:
             ]
         return []
 
+    def process_thermal_sample(
+        self,
+        count: int,
+        total_time_ms: int | None,
+        now: float,
+        scope: str = "package",
+    ) -> list[Alert]:
+        """Alert when sysfs thermal throttle counters climb above threshold between samples."""
+        prev = self._last_thermal
+        self._last_thermal = (count, total_time_ms, now)
+        if prev is None:
+            return []
+
+        prev_count, prev_time_ms, prev_ts = prev
+        delta_count = count - prev_count
+        if delta_count < 0:
+            return []
+
+        delta_time_ms: int | None = None
+        if total_time_ms is not None and prev_time_ms is not None and total_time_ms >= prev_time_ms:
+            delta_time_ms = total_time_ms - prev_time_ms
+
+        tripped = delta_count >= self.thermal_delta_count_threshold
+        if delta_time_ms is not None and delta_time_ms >= self.thermal_delta_time_ms_threshold:
+            tripped = True
+
+        if not tripped or not self._allow_alert("thermal_throttle", now):
+            return []
+
+        elapsed = max(1, int(round(now - prev_ts)))
+        if delta_time_ms is not None and delta_time_ms > 0:
+            body = f"{scope} throttled {delta_count}x ({delta_time_ms / 1000:.1f}s) in {elapsed}s"
+        else:
+            body = f"{scope} throttled {delta_count}x in {elapsed}s"
+        return [
+            Alert(
+                key="thermal_throttle",
+                urgency="critical",
+                title="CPU Thermal Throttling",
+                body=body,
+                icon="dialog-error",
+            )
+        ]
+
 
 def dispatch_alert(alert: Alert) -> None:
     """Forward alert to health-notify without blocking the event loop."""
@@ -383,6 +460,19 @@ def run_watch(
     poller.register(journal_fd, select.POLLIN | select.POLLHUP | select.POLLERR)
 
     psi_fds = register_psi_triggers(poller, enable_psi_io=enable_psi_io)
+    thermal_paths = find_thermal_counter_paths()
+    next_thermal_check = time.monotonic() + THERMAL_POLL_INTERVAL_SEC
+    if thermal_paths is not None:
+        t_scope, t_count_path, t_time_path = thermal_paths
+        init_count = read_sysfs_int(t_count_path)
+        if init_count is not None:
+            evaluator.process_thermal_sample(
+                init_count,
+                read_sysfs_int(t_time_path),
+                time.monotonic(),
+                scope=t_scope,
+            )
+
     running = True
 
     def _stop(_signum: int, _frame: object) -> None:
@@ -395,8 +485,11 @@ def run_watch(
     buf = b""
     try:
         while running:
+            poll_timeout_ms: int | None = None
+            if thermal_paths is not None:
+                poll_timeout_ms = max(1000, int((next_thermal_check - time.monotonic()) * 1000))
             try:
-                events = poller.poll()
+                events = poller.poll(poll_timeout_ms)
             except InterruptedError:
                 continue
 
@@ -435,6 +528,19 @@ def run_watch(
                         poller.unregister(fd)
                         os.close(fd)
                         del psi_fds[fd]
+
+            if thermal_paths is not None and now >= next_thermal_check:
+                t_scope, t_count_path, t_time_path = thermal_paths
+                cur_count = read_sysfs_int(t_count_path)
+                if cur_count is not None:
+                    for alert in evaluator.process_thermal_sample(
+                        cur_count,
+                        read_sysfs_int(t_time_path),
+                        now,
+                        scope=t_scope,
+                    ):
+                        notify_fn(alert)
+                next_thermal_check = now + THERMAL_POLL_INTERVAL_SEC
     finally:
         for fd in list(psi_fds):
             try:
