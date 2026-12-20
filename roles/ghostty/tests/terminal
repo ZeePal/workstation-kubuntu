@@ -1,5 +1,8 @@
-# Verify Ghostty binary, default terminal alternative, and KDE config
+# Verify Ghostty binary, default terminal alternative, KDE config, and KWin maximize script
 assert_cmd ghostty
 assert_output_contains "Ghostty" ghostty --version
 assert_output_contains "/usr/bin/ghostty" update-alternatives --query x-terminal-emulator
 assert_file_contains "TerminalApplication=ghostty" "${HOME}/.config/kdeglobals"
+assert_file "${HOME}/.local/share/kwin/scripts/ghostty-maximize/metadata.json"
+assert_file "${HOME}/.local/share/kwin/scripts/ghostty-maximize/contents/code/main.js"
+assert_output_contains "true" kreadconfig5 --file "${HOME}/.config/kwinrc" --group Plugins --key ghostty-maximizeEnabled

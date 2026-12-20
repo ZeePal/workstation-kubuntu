@@ -21,6 +21,7 @@
     key: repeat_action
     value: "none,{{ kde_ctrl_alt_r.value.split(',', 1)[1] }}"
   when: kde_ctrl_alt_r.value is defined and ',' in (kde_ctrl_alt_r.value | string)
+  notify: Restart plasma-kglobalaccel
 
 - name: Remove CtrlAltT shortcut conflict
   kconfig:
@@ -28,6 +29,7 @@
     groups: [org.kde.konsole.desktop]
     key: _launch
     value: none,Ctrl+Alt+T,Konsole
+  notify: Restart plasma-kglobalaccel
 
 - name: Update CtrlAltT to Ghostty
   kconfig:
@@ -39,3 +41,28 @@
     _k_friendly_name: Ghostty
     _launch: Ctrl+Alt+T,Ctrl+Alt+T,Ghostty
     new-window: none,none,New Window
+  notify: Restart plasma-kglobalaccel
+
+- name: Create KWin ghostty-maximize script directory
+  ansible.builtin.file:
+    state: directory
+    path: "{{ HOME }}/.local/share/kwin/scripts/ghostty-maximize/contents/code"
+    mode: u=rwx,go=rx
+
+- name: Install KWin ghostty-maximize script files
+  ansible.builtin.copy:
+    src: "{{ role_path }}/files/kwin-script/{{ item }}"
+    dest: "{{ HOME }}/.local/share/kwin/scripts/ghostty-maximize/{{ item }}"
+    mode: u=rw,go=r
+  loop:
+    - metadata.json
+    - contents/code/main.js
+  notify: Reload KWin ghostty-maximize script
+
+- name: Enable KWin ghostty-maximize script
+  kconfig:
+    file: ~/.config/kwinrc
+    groups: [Plugins]
+    key: ghostty-maximizeEnabled
+    value: "true"
+  notify: Reload KWin ghostty-maximize script

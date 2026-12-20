@@ -1,0 +1,23 @@
+- name: Reload KWin ghostty-maximize script
+  become: true
+  become_user: "{{ USER }}"
+  ansible.builtin.shell: |
+    qdbus org.kde.KWin /KWin >/dev/null 2>&1 || exit 0
+    qdbus org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript ghostty-maximize >/dev/null 2>&1 || true
+    qdbus org.kde.KWin /KWin reconfigure
+    qdbus org.kde.KWin /Scripting org.kde.kwin.Scripting.start
+  changed_when: false
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ UID }}"
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ UID }}/bus"
+
+- name: Restart plasma-kglobalaccel # noqa: command-instead-of-module
+  become: true
+  become_user: "{{ USER }}"
+  ansible.builtin.shell: |
+    systemctl --user is-active --quiet plasma-kglobalaccel.service || exit 0
+    systemctl --user restart plasma-kglobalaccel.service
+  changed_when: false
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ UID }}"
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/{{ UID }}/bus"
