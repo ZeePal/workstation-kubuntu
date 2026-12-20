@@ -1,17 +1,53 @@
 #!/usr/bin/env bash
 # Send a system health notification to active graphical sessions and journald.
-# Usage: health-notify <low|normal|high|critical> <title> <body> [icon]
+# Usage: health-notify [--user <name>] <low|normal|high|critical> <title> <body> [icon]
 set -euo pipefail
 
+usage() {
+    echo "Usage: $(basename "$0") [--user <name>] <low|normal|high|critical> <title> <body> [icon]" >&2
+    exit 2
+}
+
+TARGET_USER=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --user)
+            [[ $# -ge 2 ]] || usage
+            TARGET_USER="$2"
+            shift 2
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            usage
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
 if [[ $# -lt 3 || $# -gt 4 ]]; then
-    echo "Usage: $(basename "$0") <low|normal|high|critical> <title> <body> [icon]" >&2
+    usage
+fi
+
+if [[ -n "$TARGET_USER" && ! "$TARGET_USER" =~ ^[a-z_][a-z0-9_-]*\$?$ ]]; then
+    echo "ERROR: invalid target user '${TARGET_USER}'" >&2
     exit 2
 fi
 
 SEVERITY="$1"
-TITLE="$2"
-BODY="$3"
+# Collapse control chars/newlines to keep syslog and notifications single-line.
+TITLE="$(printf '%s' "$2" | tr '[:cntrl:]' ' ' | sed -E 's/[[:space:]]+/ /g; s/^ | $//g')"
+BODY="$(printf '%s' "$3" | tr '[:cntrl:]' ' ' | sed -E 's/[[:space:]]+/ /g; s/^ | $//g')"
 ICON="${4:-}"
+
+# Escape HTML/XML markup so KDE Plasma does not render untrusted tags/links.
+BODY_HTML="${BODY//&/&amp;}"
+BODY_HTML="${BODY_HTML//</&lt;}"
+BODY_HTML="${BODY_HTML//>/&gt;}"
 
 # Plasma hides D-Bus "low" from notification history by default; use D-Bus "normal"
 # with explicit expire-time for low/normal/high, and D-Bus "critical" (sticky) for critical.
@@ -49,26 +85,39 @@ esac
 # Always persist to journald even if headless or locked.
 logger -t health-monitor -p "$SYSLOG_PRIO" -- "${TITLE}: ${BODY}" || true
 
-command -v notify-send >/dev/null 2>&1 || exit 0
+NOTIFY_SEND_BIN="$(command -v notify-send || true)"
+[[ -n "$NOTIFY_SEND_BIN" ]] || exit 0
 
 if [[ "${EUID}" -ne 0 ]]; then
-    timeout 5s notify-send \
+    if [[ -n "$TARGET_USER" && "$TARGET_USER" != "$(id -un)" ]]; then
+        echo "ERROR: --user requires root privileges" >&2
+        exit 2
+    fi
+    timeout -k 2s 5s "$NOTIFY_SEND_BIN" \
         --app-name="System Health" \
         --urgency="$DBUS_URGENCY" \
         --expire-time="$EXPIRE_MS" \
         --icon="$ICON" \
-        -- "$TITLE" "$BODY" >/dev/null 2>&1 || true
+        -- "$TITLE" "$BODY_HTML" >/dev/null 2>&1 || true
     exit 0
 fi
 
-command -v loginctl >/dev/null 2>&1 || exit 0
+LOGINCTL_BIN="$(command -v loginctl || true)"
+SETPRIV_BIN="$(command -v setpriv || true)"
+ENV_BIN="$(command -v env || true)"
+[[ -n "$LOGINCTL_BIN" && -n "$SETPRIV_BIN" && -n "$ENV_BIN" ]] || exit 0
+
+is_admin_user() {
+    local u="$1"
+    id -nG "$u" 2>/dev/null | tr ' ' '\n' | grep -qx "sudo"
+}
 
 declare -A NOTIFIED_UIDS=()
 while read -r sid _uid _user _rest; do
     [[ -n "$sid" ]] || continue
 
-    sess_type="$(loginctl show-session "$sid" -p Type --value 2>/dev/null || true)"
-    sess_state="$(loginctl show-session "$sid" -p State --value 2>/dev/null || true)"
+    sess_type="$("$LOGINCTL_BIN" show-session "$sid" -p Type --value 2>/dev/null || true)"
+    sess_state="$("$LOGINCTL_BIN" show-session "$sid" -p State --value 2>/dev/null || true)"
     case "$sess_type" in
         x11|wayland) ;;
         *) continue ;;
@@ -78,22 +127,39 @@ while read -r sid _uid _user _rest; do
         *) continue ;;
     esac
 
-    uid="$(loginctl show-session "$sid" -p User --value 2>/dev/null || true)"
-    user="$(loginctl show-session "$sid" -p Name --value 2>/dev/null || true)"
-    [[ -n "$uid" && -n "$user" && "$uid" -ge 1000 ]] || continue
+    uid="$("$LOGINCTL_BIN" show-session "$sid" -p User --value 2>/dev/null || true)"
+    user="$("$LOGINCTL_BIN" show-session "$sid" -p Name --value 2>/dev/null || true)"
+    [[ "$uid" =~ ^[0-9]+$ && "$uid" -ge 1000 && -n "$user" ]] || continue
+
+    if [[ -n "$TARGET_USER" ]]; then
+        [[ "$user" == "$TARGET_USER" ]] || continue
+    else
+        is_admin_user "$user" || continue
+    fi
+
     [[ -z "${NOTIFIED_UIDS[$uid]:-}" ]] || continue
+
+    gid="$(id -g "$user" 2>/dev/null || true)"
+    [[ "$gid" =~ ^[0-9]+$ ]] || continue
 
     bus="/run/user/${uid}/bus"
     [[ -S "$bus" ]] || continue
     NOTIFIED_UIDS[$uid]=1
 
-    timeout 5s runuser -u "$user" -- env \
+    timeout -k 2s 5s "$SETPRIV_BIN" \
+        --reuid="$uid" \
+        --regid="$gid" \
+        --clear-groups \
+        --no-new-privs \
+        "$ENV_BIN" -i \
+        "PATH=/usr/bin:/bin" \
+        "HOME=/nonexistent" \
         "XDG_RUNTIME_DIR=/run/user/${uid}" \
         "DBUS_SESSION_BUS_ADDRESS=unix:path=${bus}" \
-        notify-send \
+        "$NOTIFY_SEND_BIN" \
             --app-name="System Health" \
             --urgency="$DBUS_URGENCY" \
             --expire-time="$EXPIRE_MS" \
             --icon="$ICON" \
-            -- "$TITLE" "$BODY" >/dev/null 2>&1 || true
-done < <(loginctl list-sessions --no-legend 2>/dev/null || true)
+            -- "$TITLE" "$BODY_HTML" >/dev/null 2>&1 || true
+done < <("$LOGINCTL_BIN" list-sessions --no-legend 2>/dev/null || true)

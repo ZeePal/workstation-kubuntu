@@ -1,13 +1,22 @@
 #!/usr/bin/env bash
-# smartd -M exec hook: forwards SMART warnings to health-notify.
+# smartd -M exec hook: forwards structured SMART alerts to health-notify
+# without echoing raw SMARTD_MESSAGE or leaking SMARTD_* env vars.
 set -euo pipefail
 
-DEVICE="${SMARTD_DEVICE:-disk}"
-FAILTYPE="${SMARTD_FAILTYPE:-alert}"
-MESSAGE="${SMARTD_MESSAGE:-${SMARTD_SUBJECT:-Check smartctl and journald for details}}"
+RAW_DEVICE="${SMARTD_DEVICE:-}"
+if [[ "$RAW_DEVICE" =~ ^/dev/[A-Za-z0-9_./-]+$ && "$RAW_DEVICE" != *".."* ]]; then
+    DEVICE="$RAW_DEVICE"
+    INSPECT="sudo smartctl -a ${DEVICE}"
+else
+    DEVICE="disk"
+    INSPECT="sudo journalctl -u smartmontools -n 50"
+fi
+
+FAILTYPE="$(printf '%s' "${SMARTD_FAILTYPE:-alert}" | tr -cd 'A-Za-z0-9_. -' | sed -E 's/[[:space:]]+/ /g; s/^ | $//g' | cut -c1-40)"
+FAILTYPE="${FAILTYPE:-alert}"
 
 exec /usr/local/libexec/health-notify \
     critical \
     "SMART Alert: ${DEVICE} (${FAILTYPE})" \
-    "$MESSAGE" \
+    "SMART ${FAILTYPE} detected on ${DEVICE}. Run: ${INSPECT}" \
     drive-harddisk

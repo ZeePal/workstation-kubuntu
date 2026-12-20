@@ -13,9 +13,11 @@ import argparse
 import glob
 import json
 import os
+import pwd
+import re
 import shutil
+import stat
 import subprocess
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,6 +28,10 @@ NVME_WEAR_CRIT_PCT = 95
 BATTERY_WARN_PCT = 75.0
 BATTERY_CRIT_PCT = 60.0
 
+MAX_USER_OUTPUT_BYTES = 65536
+RE_NVME_CTRL = re.compile(r"^/dev/nvme\d+$")
+RE_UNIT_NAME = re.compile(r"^[A-Za-z0-9@._:-]{1,128}$")
+
 
 @dataclass(frozen=True)
 class Finding:
@@ -33,6 +39,7 @@ class Finding:
     title: str
     body: str
     icon: str = "dialog-warning"
+    target_user: str | None = None
 
 
 def evaluate_nvme_smart_log(device: str, log: dict[str, object]) -> list[Finding]:
@@ -83,18 +90,22 @@ def check_nvme() -> list[Finding]:
     if not nvme_bin:
         return []
 
-    controllers = sorted(glob.glob("/dev/nvme[0-9]"))
+    controllers = sorted(p for p in glob.glob("/dev/nvme*") if RE_NVME_CTRL.fullmatch(p))
     if not controllers:
         return []
 
     findings: list[Finding] = []
     for dev in controllers:
-        res = subprocess.run(
-            [nvme_bin, "smart-log", dev, "-o", "json"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        try:
+            res = subprocess.run(
+                [nvme_bin, "smart-log", dev, "-o", "json"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+        except subprocess.TimeoutExpired:
+            continue
         if res.returncode != 0 or not res.stdout.strip():
             continue
         try:
@@ -106,84 +117,146 @@ def check_nvme() -> list[Finding]:
 
 
 def parse_failed_units_output(output: str) -> list[str]:
-    """Extract unit names from `systemctl list-units --state=failed --plain --no-legend`."""
+    """Extract validated unit names from `systemctl list-units --state=failed --plain --no-legend`."""
     units: list[str] = []
-    for line in output.splitlines():
+    for line in output[:MAX_USER_OUTPUT_BYTES].splitlines():
         parts = line.split()
-        if parts:
+        if parts and RE_UNIT_NAME.fullmatch(parts[0]):
             units.append(parts[0])
     return units
 
 
+def evaluate_system_failed_units(units: list[str]) -> Finding | None:
+    """Return a count-only finding for failed system units without leaking unit names."""
+    if not units:
+        return None
+    count = len(units)
+    noun = "unit" if count == 1 else "units"
+    return Finding(
+        urgency="high",
+        title=f"Failed Systemd Units ({count})",
+        body=f"{count} system {noun} failed. Run: sudo systemctl --failed",
+        icon="dialog-warning",
+    )
+
+
+def evaluate_user_failed_units(user: str, units: list[str]) -> Finding | None:
+    """Return a per-user finding scoped only to the owning user's session."""
+    if not units:
+        return None
+    preview = ", ".join(units[:5])
+    if len(units) > 5:
+        preview += f" (+{len(units) - 5} more)"
+    return Finding(
+        urgency="high",
+        title=f"Failed User Units ({len(units)})",
+        body=f"{preview}. Run: systemctl --user --failed",
+        icon="dialog-warning",
+        target_user=user,
+    )
+
+
+def _is_socket(path: str) -> bool:
+    try:
+        return stat.S_ISSOCK(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
 def check_failed_units() -> list[Finding]:
-    """Check both system and active user systemd managers for failed units."""
-    if not shutil.which("systemctl"):
+    """Check system and active user systemd managers with isolated per-user reporting."""
+    systemctl_bin = shutil.which("systemctl")
+    if not systemctl_bin:
         return []
 
-    failed: list[str] = []
+    findings: list[Finding] = []
 
-    sys_res = subprocess.run(
-        ["systemctl", "list-units", "--state=failed", "--plain", "--no-legend", "--no-pager"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if sys_res.returncode == 0:
-        failed.extend(parse_failed_units_output(sys_res.stdout))
-
-    if os.geteuid() == 0 and shutil.which("loginctl") and shutil.which("runuser"):
-        users_res = subprocess.run(
-            ["loginctl", "list-users", "--no-legend"],
+    try:
+        sys_res = subprocess.run(
+            [systemctl_bin, "list-units", "--state=failed", "--plain", "--no-legend", "--no-pager"],
             capture_output=True,
             text=True,
             check=False,
+            timeout=10,
         )
-        for line in users_res.stdout.splitlines():
-            parts = line.split()
-            if len(parts) < 2:
-                continue
-            uid, user = parts[0], parts[1]
-            bus = f"/run/user/{uid}/bus"
-            if not uid.isdigit() or int(uid) < 1000 or not os.path.exists(bus):
-                continue
-            usr_res = subprocess.run(
-                [
-                    "runuser",
-                    "-u",
-                    user,
-                    "--",
-                    "env",
-                    f"XDG_RUNTIME_DIR=/run/user/{uid}",
-                    f"DBUS_SESSION_BUS_ADDRESS=unix:path={bus}",
-                    "systemctl",
-                    "--user",
-                    "list-units",
-                    "--state=failed",
-                    "--plain",
-                    "--no-legend",
-                    "--no-pager",
-                ],
+    except subprocess.TimeoutExpired:
+        sys_res = None
+
+    if sys_res is not None and sys_res.returncode == 0:
+        sys_finding = evaluate_system_failed_units(parse_failed_units_output(sys_res.stdout))
+        if sys_finding is not None:
+            findings.append(sys_finding)
+
+    loginctl_bin = shutil.which("loginctl")
+    setpriv_bin = shutil.which("setpriv")
+    env_bin = shutil.which("env")
+    if os.geteuid() == 0 and loginctl_bin and setpriv_bin and env_bin:
+        try:
+            users_res = subprocess.run(
+                [loginctl_bin, "list-users", "--no-legend"],
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=5,
             )
-            if usr_res.returncode == 0:
-                failed.extend(f"{user}:{u}" for u in parse_failed_units_output(usr_res.stdout))
+        except subprocess.TimeoutExpired:
+            users_res = None
 
-    if not failed:
-        return []
+        if users_res is not None and users_res.returncode == 0:
+            for line in users_res.stdout.splitlines():
+                parts = line.split()
+                if len(parts) < 2:
+                    continue
+                uid_str, user = parts[0], parts[1]
+                if not uid_str.isdigit() or int(uid_str) < 1000:
+                    continue
+                try:
+                    pw = pwd.getpwnam(user)
+                except KeyError:
+                    continue
+                if pw.pw_uid != int(uid_str):
+                    continue
 
-    preview = ", ".join(failed[:5])
-    if len(failed) > 5:
-        preview += f" (+{len(failed) - 5} more)"
-    return [
-        Finding(
-            urgency="high",
-            title=f"Failed Systemd Units ({len(failed)})",
-            body=preview,
-            icon="dialog-warning",
-        )
-    ]
+                bus = f"/run/user/{pw.pw_uid}/bus"
+                if not _is_socket(bus):
+                    continue
+
+                try:
+                    usr_res = subprocess.run(
+                        [
+                            setpriv_bin,
+                            f"--reuid={pw.pw_uid}",
+                            f"--regid={pw.pw_gid}",
+                            "--clear-groups",
+                            "--no-new-privs",
+                            env_bin,
+                            "-i",
+                            "PATH=/usr/bin:/bin",
+                            "HOME=/nonexistent",
+                            f"XDG_RUNTIME_DIR=/run/user/{pw.pw_uid}",
+                            f"DBUS_SESSION_BUS_ADDRESS=unix:path={bus}",
+                            systemctl_bin,
+                            "--user",
+                            "list-units",
+                            "--state=failed",
+                            "--plain",
+                            "--no-legend",
+                            "--no-pager",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=5,
+                    )
+                except subprocess.TimeoutExpired:
+                    continue
+
+                if usr_res.returncode == 0:
+                    usr_finding = evaluate_user_failed_units(user, parse_failed_units_output(usr_res.stdout))
+                    if usr_finding is not None:
+                        findings.append(usr_finding)
+
+    return findings
 
 
 def evaluate_battery_dir(bat_dir: Path) -> Finding | None:
@@ -268,12 +341,16 @@ def check_firmware() -> list[Finding]:
     if not fwupdmgr:
         return []
 
-    res = subprocess.run(
-        [fwupdmgr, "get-updates", "--json", "--no-unreported-check", "--no-metadata-check"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        res = subprocess.run(
+            [fwupdmgr, "get-updates", "--json", "--no-unreported-check", "--no-metadata-check"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=15,
+        )
+    except subprocess.TimeoutExpired:
+        return []
     # fwupdmgr returns exit code 2 when no updates are available.
     if res.returncode != 0 or not res.stdout.strip():
         return []
@@ -287,12 +364,18 @@ def check_firmware() -> list[Finding]:
 def dispatch_finding(finding: Finding, dry_run: bool = False) -> None:
     """Send finding via health-notify, or print when running with --dry-run."""
     if dry_run:
-        print(f"[{finding.urgency}] {finding.title}: {finding.body}")
+        target = f" (user={finding.target_user})" if finding.target_user else ""
+        print(f"[{finding.urgency}]{target} {finding.title}: {finding.body}")
         return
-    subprocess.run(
-        [NOTIFY_BIN, finding.urgency, finding.title, finding.body, finding.icon],
-        check=False,
-    )
+
+    cmd = [NOTIFY_BIN]
+    if finding.target_user:
+        cmd.extend(["--user", finding.target_user])
+    cmd.extend([finding.urgency, finding.title, finding.body, finding.icon])
+    try:
+        subprocess.run(cmd, check=False, timeout=15)
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def main(argv: list[str] | None = None) -> int:

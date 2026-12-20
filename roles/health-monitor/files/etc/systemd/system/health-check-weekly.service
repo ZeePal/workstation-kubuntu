@@ -6,4 +6,17 @@ Type=oneshot
 ExecStart=/usr/local/libexec/health-check weekly
 Nice=10
 IOSchedulingClass=idle
+
+ProtectSystem=strict
+# Keep /run/user accessible for graphical D-Bus notifications while hiding home dirs.
+InaccessiblePaths=/home /root
 PrivateTmp=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+SystemCallArchitectures=native

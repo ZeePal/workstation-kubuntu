@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Event-driven kernel, hardware, OOM, and PSI health watcher.
 
-Zero polling: blocks in select.poll() on a live journalctl stream plus Linux
-kernel PSI trigger file descriptors (POLLPRI). Wakes only when matching kernel
-events occur or when sustained IO/memory pressure crosses kernel thresholds.
+Blocks in select.poll() on a live journalctl stream plus Linux kernel PSI
+trigger file descriptors (POLLPRI), with a low-frequency sysfs thermal delta
+check. Alerts emit only structured, allowlisted summaries (never raw dmesg or
+journal lines) so privileged kernel output is not leaked to unprivileged users.
 """
 
 from __future__ import annotations
@@ -49,8 +50,17 @@ PSI_WATCHES: tuple[tuple[str, str, str, str, str], ...] = (
     ("psi_memory", "/proc/pressure/memory", "some", "Sustained memory pressure", "high"),
 )
 
-# Extract a generic source prefix from kernel log lines (e.g. "nvme0:", "pcieport 0000:..:").
+# Internal-only source key extraction for per-subsystem flood cooldowns.
 RE_SOURCE_PREFIX = re.compile(r"^\s*([A-Za-z0-9_.-]+)(?:\s+[^:]{0,40})?:")
+
+# Strict allowlisted extractors for safe structured fields.
+RE_BLOCK_DEV = re.compile(r"\b(nvme\d+(?:n\d+(?:p\d+)?)?|sd[a-z]+\d*|ata\d+|mmcblk\d+(?:p\d+)?)\b")
+RE_FS_TYPE = re.compile(r"\b(EXT4|BTRFS|XFS|F2FS)-fs\b", re.IGNORECASE)
+RE_RAS_EVENT = re.compile(
+    r"\b(aer_event|mce_record|mc_event|extlog_mem_event|devlink_event|"
+    r"disk_errors|arm_event|non_standard_event|memory_failure_event)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -71,6 +81,8 @@ class PatternRule:
     icon: str = "dialog-error"
     min_hits: int = 1
     window_sec: float = 60.0
+    max_priority: int = 4
+    allow_oomd: bool = False
 
 
 # Generic hardware, storage, filesystem, GPU, thermal, and OOM error signatures.
@@ -134,6 +146,8 @@ PATTERN_RULES: tuple[PatternRule, ...] = (
         regex=re.compile(r"Out of memory: Killed process|\bKilled\s+\S+\s+due to memory pressure", re.IGNORECASE),
         urgency="high",
         icon="dialog-warning",
+        max_priority=5,
+        allow_oomd=True,
     ),
 )
 
@@ -159,19 +173,53 @@ def parse_priority(raw: object, default: int = 6) -> int:
 
 
 def extract_source(message: str) -> str:
-    """Extract a short generic source identifier from a kernel log line."""
+    """Extract a short internal source identifier for flood cooldown keying."""
     match = RE_SOURCE_PREFIX.match(message)
     if match:
         return match.group(1)
     return "kernel"
 
 
-def truncate(text: str, limit: int = 180) -> str:
-    """Trim noisy log lines for readable desktop notifications."""
-    clean = " ".join(text.split())
-    if len(clean) <= limit:
-        return clean
-    return clean[: limit - 3] + "..."
+def format_rasdaemon_body(message: str) -> str:
+    """Build a safe notification body for rasdaemon errors using allowlisted event names."""
+    match = RE_RAS_EVENT.search(message)
+    if match:
+        event_type = match.group(1).lower()
+        return f"RAS {event_type} logged. Run: sudo ras-mc-ctl --errors"
+    return "RAS hardware error logged. Run: sudo ras-mc-ctl --errors"
+
+
+def format_rule_body(rule: PatternRule, message: str, hit_count: int) -> str:
+    """Build a structured, sanitized notification body without raw dmesg/journal lines."""
+    if rule.key == "pcie_aer_uncorrectable":
+        return "Uncorrectable/fatal PCIe AER error detected. Run: sudo journalctl -k -g 'AER|PCIe Bus Error' -n 50"
+    if rule.key == "pcie_aer_correctable":
+        return (
+            f"{hit_count} correctable PCIe AER errors in {int(rule.window_sec)}s. "
+            "Run: sudo journalctl -k -g 'AER|PCIe Bus Error' -n 50"
+        )
+    if rule.key == "hw_mce":
+        kind = "EDAC" if re.search(r"\bEDAC\b", message, re.IGNORECASE) else "MCE"
+        return f"{kind} hardware error logged. Run: sudo journalctl -k -g 'mce|EDAC' -n 50"
+    if rule.key == "storage_io":
+        dev_match = RE_BLOCK_DEV.search(message)
+        if dev_match:
+            return f"Storage I/O error on {dev_match.group(1)}. Run: sudo journalctl -k -p err -n 50"
+        return "Storage I/O error detected. Run: sudo journalctl -k -p err -n 50"
+    if rule.key == "fs_error":
+        fs_match = RE_FS_TYPE.search(message)
+        dev_match = RE_BLOCK_DEV.search(message)
+        fs_label = f"{fs_match.group(1).upper()} filesystem" if fs_match else "Filesystem"
+        if dev_match:
+            return f"{fs_label} error on {dev_match.group(1)}. Run: sudo journalctl -k -p err -n 50"
+        return f"{fs_label} error or read-only remount. Run: sudo journalctl -k -p err -n 50"
+    if rule.key == "gpu_hang":
+        return "GPU hang or reset detected. Run: sudo journalctl -k -g 'drm|GPU HANG' -n 50"
+    if rule.key == "thermal_throttle":
+        return "CPU temperature above threshold; clock throttled. Run: sudo journalctl -k -g throttled -n 20"
+    if rule.key == "oom_kill":
+        return "Process killed due to memory pressure. Run: sudo journalctl -u systemd-oomd -k -g 'Killed|Out of memory' -n 30"
+    return "System health event detected. Run: sudo journalctl -k -p warning -n 50"
 
 
 def read_psi_summary(path: str, kind: str) -> str:
@@ -230,7 +278,7 @@ class EventEvaluator:
         self.thermal_delta_time_ms_threshold = thermal_delta_time_ms_threshold
 
         self._last_alert: dict[str, float] = {}
-        self._flood_events: deque[tuple[float, str, str]] = deque()
+        self._flood_events: deque[tuple[float, str]] = deque()
         self._rule_hits: dict[str, deque[float]] = {}
         self._psi_hits: dict[str, deque[float]] = {}
         self._last_thermal: tuple[int, int | None, float] | None = None
@@ -260,15 +308,24 @@ class EventEvaluator:
                         key="rasdaemon",
                         urgency="critical",
                         title="Hardware RAS Error (rasdaemon)",
-                        body=truncate(message),
+                        body=format_rasdaemon_body(message),
                         icon="dialog-error",
                     )
                 )
             return alerts
 
         for rule in PATTERN_RULES:
+            if priority > rule.max_priority:
+                continue
+            if rule.allow_oomd:
+                if transport != "kernel" and unit != "systemd-oomd.service":
+                    continue
+            elif transport != "kernel":
+                continue
+
             if not rule.regex.search(message):
                 continue
+
             hits = self._rule_hits.setdefault(rule.key, deque())
             hits.append(now)
             cutoff = now - rule.window_sec
@@ -280,7 +337,7 @@ class EventEvaluator:
                         key=rule.key,
                         urgency=rule.urgency,
                         title=rule.title,
-                        body=truncate(message),
+                        body=format_rule_body(rule, message, len(hits)),
                         icon=rule.icon,
                     )
                 )
@@ -288,24 +345,26 @@ class EventEvaluator:
 
         if transport == "kernel" and priority <= FLOOD_MAX_PRIORITY:
             source = extract_source(message)
-            self._flood_events.append((now, source, message))
+            self._flood_events.append((now, source))
             cutoff = now - self.flood_window_sec
             while self._flood_events and self._flood_events[0][0] < cutoff:
                 self._flood_events.popleft()
 
             if len(self._flood_events) >= self.flood_threshold:
-                counts = Counter(src for _, src, _ in self._flood_events)
-                top_source, top_count = counts.most_common(1)[0]
-                sample = next(msg for _, src, msg in reversed(self._flood_events) if src == top_source)
+                counts = Counter(src for _, src in self._flood_events)
+                top_source, _top_count = counts.most_common(1)[0]
                 flood_key = f"kernel_flood:{top_source}"
                 if self._allow_alert(flood_key, now):
                     alerts.append(
                         Alert(
                             key=flood_key,
                             urgency="critical",
-                            title=f"Kernel Log Flood ({top_source})",
-                            body=f"{len(self._flood_events)} warn/err lines in {int(self.flood_window_sec)}s "
-                            f"({top_count} from {top_source}): {truncate(sample, 120)}",
+                            title="Kernel Log Flood",
+                            body=(
+                                f"{len(self._flood_events)} kernel warn/err lines in "
+                                f"{int(self.flood_window_sec)}s. "
+                                "Run: sudo journalctl -k -p warning -n 50"
+                            ),
                             icon="dialog-error",
                         )
                     )
@@ -385,13 +444,17 @@ class EventEvaluator:
 
 
 def dispatch_alert(alert: Alert) -> None:
-    """Forward alert to health-notify without blocking the event loop."""
-    subprocess.run(
-        [NOTIFY_BIN, alert.urgency, alert.title, alert.body, alert.icon],
-        check=False,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    """Forward alert to health-notify with a bounded timeout."""
+    try:
+        subprocess.run(
+            [NOTIFY_BIN, alert.urgency, alert.title, alert.body, alert.icon],
+            check=False,
+            timeout=15,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except subprocess.TimeoutExpired:
+        pass
 
 
 def active_psi_watches(enable_psi_io: bool = True) -> tuple[tuple[str, str, str, str, str], ...]:
@@ -452,7 +515,7 @@ def run_watch(
     proc = subprocess.Popen(
         journal_cmd,
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
     )
     assert proc.stdout is not None
     journal_fd = proc.stdout.fileno()

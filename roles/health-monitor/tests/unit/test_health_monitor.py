@@ -28,27 +28,50 @@ health_check = _load_script("health-check")
 
 
 class TestHealthWatch(unittest.TestCase):
-    def test_generic_kernel_log_flood_and_cooldown(self) -> None:
+    def test_generic_kernel_log_flood_sanitized_and_cooldown(self) -> None:
         ev = health_watch.EventEvaluator(cooldown_sec=1800, flood_window_sec=60, flood_threshold=10)
         fired = []
         for i in range(25):
             entry = {
                 "_TRANSPORT": "kernel",
                 "PRIORITY": "4",
-                "MESSAGE": f"some_driver 0000:01:00.0: transient warning #{i}",
+                "MESSAGE": f"some_driver 0000:01:00.0: RIP: 0xffffffff81234567 secret_token #{i}",
             }
             fired.extend(ev.process_journal_entry(entry, now=100.0 + i * 0.5))
 
         self.assertEqual(len(fired), 1)
         self.assertEqual(fired[0].key, "kernel_flood:some_driver")
         self.assertEqual(fired[0].urgency, "critical")
-        self.assertIn("some_driver", fired[0].title)
+        self.assertEqual(fired[0].title, "Kernel Log Flood")
+        self.assertNotIn("0xffffffff81234567", fired[0].body)
+        self.assertNotIn("secret_token", fired[0].body)
+        self.assertIn("sudo journalctl", fired[0].body)
 
-    def test_info_priority_messages_do_not_trigger_flood(self) -> None:
+    def test_firewall_drop_flood_alerts_without_leaking_packet_headers(self) -> None:
+        ev = health_watch.EventEvaluator(flood_threshold=5)
+        fired = []
+        for i in range(10):
+            fired.extend(
+                ev.process_journal_entry(
+                    {
+                        "_TRANSPORT": "kernel",
+                        "PRIORITY": "4",
+                        "MESSAGE": f"agentwrap-drop: IN=awhost0 OUT=eth0 SRC=10.0.0.2 DST=1.1.1.1 #{i}",
+                    },
+                    now=100.0 + i,
+                )
+            )
+        self.assertEqual(len(fired), 1)
+        self.assertEqual(fired[0].key, "kernel_flood:agentwrap-drop")
+        self.assertEqual(fired[0].title, "Kernel Log Flood")
+        self.assertNotIn("10.0.0.2", fired[0].body)
+        self.assertNotIn("1.1.1.1", fired[0].body)
+
+    def test_info_priority_messages_do_not_trigger_flood_or_rules(self) -> None:
         ev = health_watch.EventEvaluator(flood_threshold=5)
         fired = []
         for i in range(20):
-            entry = {"_TRANSPORT": "kernel", "PRIORITY": "6", "MESSAGE": f"usb 1-1: info #{i}"}
+            entry = {"_TRANSPORT": "kernel", "PRIORITY": "6", "MESSAGE": f"usb 1-1: info GPU HANG #{i}"}
             fired.extend(ev.process_journal_entry(entry, now=100.0 + i))
         self.assertEqual(fired, [])
 
@@ -62,7 +85,7 @@ class TestHealthWatch(unittest.TestCase):
         )
         self.assertEqual(single, [])
 
-        # Repeated correctable AER errors (>=5 in 60s) should alert once.
+        # Repeated correctable AER errors (>=5 in 60s) should alert once without raw log text.
         repeated = []
         for i in range(6):
             repeated.extend(
@@ -72,6 +95,7 @@ class TestHealthWatch(unittest.TestCase):
                 )
             )
         self.assertEqual([a.key for a in repeated], ["pcie_aer_correctable"])
+        self.assertNotIn("0000:00:1c.0", repeated[0].body)
 
         # Uncorrectable/Fatal AER alerts immediately on first hit.
         fatal = ev.process_journal_entry(
@@ -80,20 +104,70 @@ class TestHealthWatch(unittest.TestCase):
         )
         self.assertEqual([a.key for a in fatal], ["pcie_aer_uncorrectable"])
         self.assertEqual(fatal[0].urgency, "critical")
+        self.assertNotIn("0000:00:1c.0", fatal[0].body)
 
-    def test_storage_fs_oom_thermal_and_rasdaemon_patterns(self) -> None:
+    def test_storage_fs_oom_thermal_and_rasdaemon_structured_without_leaks(self) -> None:
         ev = health_watch.EventEvaluator(cooldown_sec=1800)
         cases = [
-            ({"_TRANSPORT": "kernel", "PRIORITY": "3", "MESSAGE": "EXT4-fs error (device nvme0n1p2): ext4_lookup"}, "fs_error", "critical"),
-            ({"_TRANSPORT": "kernel", "PRIORITY": "3", "MESSAGE": "nvme0: I/O tag 12 timed out, aborting"}, "storage_io", "critical"),
-            ({"_TRANSPORT": "kernel", "PRIORITY": "4", "MESSAGE": "cpu0: Package temperature above threshold, cpu clock throttled"}, "thermal_throttle", "critical"),
-            ({"_TRANSPORT": "kernel", "PRIORITY": "3", "MESSAGE": "i915 0000:00:02.0: [drm] GPU HANG: ecode 9:1:0"}, "gpu_hang", "high"),
-            ({"_SYSTEMD_UNIT": "systemd-oomd.service", "PRIORITY": "5", "MESSAGE": "Killed /user.slice/app.slice/app-chrome.scope due to memory pressure"}, "oom_kill", "high"),
-            ({"_SYSTEMD_UNIT": "rasdaemon.service", "PRIORITY": "3", "MESSAGE": "aer_event: Uncorrected error on 0000:02:00.0"}, "rasdaemon", "critical"),
+            (
+                {"_TRANSPORT": "kernel", "PRIORITY": "3", "MESSAGE": "EXT4-fs error (device nvme0n1p2): ext4_lookup secret_inode"},
+                "fs_error",
+                "critical",
+                ("EXT4", "nvme0n1p2"),
+                ("secret_inode",),
+            ),
+            (
+                {"_TRANSPORT": "kernel", "PRIORITY": "3", "MESSAGE": "nvme0: I/O tag 12 timed out, aborting raw_ctx=0xdeadbeef"},
+                "storage_io",
+                "critical",
+                ("nvme0",),
+                ("0xdeadbeef",),
+            ),
+            (
+                {"_TRANSPORT": "kernel", "PRIORITY": "4", "MESSAGE": "cpu0: Package temperature above threshold, cpu clock throttled"},
+                "thermal_throttle",
+                "critical",
+                ("throttled",),
+                ("cpu0:",),
+            ),
+            (
+                {"_TRANSPORT": "kernel", "PRIORITY": "3", "MESSAGE": "i915 0000:00:02.0: [drm] GPU HANG: ecode 9:1:0 secret-proc"},
+                "gpu_hang",
+                "high",
+                ("GPU hang",),
+                ("secret-proc",),
+            ),
+            (
+                {
+                    "_SYSTEMD_UNIT": "systemd-oomd.service",
+                    "PRIORITY": "5",
+                    "MESSAGE": "Killed /user.slice/app.slice/app-secret-root-job.scope due to memory pressure",
+                },
+                "oom_kill",
+                "high",
+                ("memory pressure",),
+                ("app-secret-root-job",),
+            ),
+            (
+                {
+                    "_SYSTEMD_UNIT": "rasdaemon.service",
+                    "PRIORITY": "3",
+                    "MESSAGE": "aer_event: Uncorrected error on 0000:02:00.0 addr=0x7fff1234",
+                },
+                "rasdaemon",
+                "critical",
+                ("aer_event", "sudo ras-mc-ctl"),
+                ("0x7fff1234", "0000:02:00.0"),
+            ),
         ]
-        for idx, (entry, expected_key, expected_urgency) in enumerate(cases):
+        for idx, (entry, expected_key, expected_urgency, must_contain, must_exclude) in enumerate(cases):
             alerts = ev.process_journal_entry(entry, now=100.0 + idx)
             self.assertEqual([(a.key, a.urgency) for a in alerts], [(expected_key, expected_urgency)])
+            for token in must_contain:
+                self.assertIn(token, alerts[0].body)
+            for secret in must_exclude:
+                self.assertNotIn(secret, alerts[0].body)
+                self.assertNotIn(secret, alerts[0].title)
 
     def test_psi_debounce_requires_sustained_stalls(self) -> None:
         ev = health_watch.EventEvaluator(cooldown_sec=1800, psi_sustain_window_sec=60, psi_sustain_hits=3)
@@ -173,6 +247,26 @@ class TestHealthCheck(unittest.TestCase):
         self.assertEqual(len(findings), 1)
         self.assertEqual(findings[0].urgency, "critical")
         self.assertIn("media_errors=3", findings[0].body)
+
+    def test_failed_units_isolation_and_validation(self) -> None:
+        raw = "wg-quick@corp-secret.service loaded failed\n<a href=evil>bad</a> loaded failed\nfoo.service loaded failed\n"
+        parsed = health_check.parse_failed_units_output(raw)
+        self.assertEqual(parsed, ["wg-quick@corp-secret.service", "foo.service"])
+
+        # System finding is count-only and never leaks unit names.
+        sys_finding = health_check.evaluate_system_failed_units(parsed)
+        self.assertIsNotNone(sys_finding)
+        assert sys_finding is not None
+        self.assertIsNone(sys_finding.target_user)
+        self.assertIn("2 system units failed", sys_finding.body)
+        self.assertNotIn("wg-quick@corp-secret.service", sys_finding.body)
+
+        # User finding is scoped strictly to target_user.
+        usr_finding = health_check.evaluate_user_failed_units("alice", ["foo.service"])
+        self.assertIsNotNone(usr_finding)
+        assert usr_finding is not None
+        self.assertEqual(usr_finding.target_user, "alice")
+        self.assertIn("foo.service", usr_finding.body)
 
     def test_battery_passive_sysfs_check(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

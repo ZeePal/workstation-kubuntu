@@ -8,11 +8,21 @@ ExecStart=/usr/local/libexec/health-watch{{ '' if (health_monitor_psi_io | bool)
 Restart=on-failure
 RestartSec=5s
 
-# Lowest scheduling priority; blocks in poll() with zero periodic wakeups.
+# Lowest scheduling priority; blocks in poll() with 60s thermal delta checks.
 Nice=10
 IOSchedulingClass=idle
+
 ProtectSystem=strict
+# Keep /run/user accessible for graphical D-Bus notifications while hiding home dirs.
+InaccessiblePaths=/home /root
 PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+SystemCallArchitectures=native
 
 [Install]
 WantedBy=multi-user.target
