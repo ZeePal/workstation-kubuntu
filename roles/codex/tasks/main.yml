@@ -1,0 +1,4 @@
+- name: Install Codex CLI as user
+  ansible.builtin.import_tasks: as_user.yml
+  become: true
+  become_user: "{{ USER }}"

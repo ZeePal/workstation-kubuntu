@@ -1,0 +1,15 @@
+- name: Check for legacy npm global @openai/codex install
+  ansible.builtin.command: npm list --global --depth=0 @openai/codex
+  environment:
+    npm_config_prefix: "{{ HOME }}/.npm-global"
+  register: codex_npm_check
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Remove legacy npm global @openai/codex install
+  ansible.builtin.command: npm uninstall --global @openai/codex
+  environment:
+    npm_config_prefix: "{{ HOME }}/.npm-global"
+  when: codex_npm_check.rc == 0
+  changed_when: true

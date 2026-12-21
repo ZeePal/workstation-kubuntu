@@ -1,0 +1,82 @@
+- name: Remove legacy npm global @openai/codex install if present
+  ansible.builtin.import_tasks: legacy_npm_cleanup.yml
+
+- name: Check if Codex CLI standalone binary is installed
+  ansible.builtin.stat:
+    path: "{{ HOME }}/.local/bin/codex"
+  register: codex_bin_stat
+  check_mode: false
+
+- name: Detect host architecture
+  ansible.builtin.command: uname -m
+  register: codex_arch
+  changed_when: false
+  check_mode: false
+  when: not codex_bin_stat.stat.exists
+
+- name: Map host architecture to Codex release target
+  ansible.builtin.set_fact:
+    codex_target: "{{ 'aarch64-unknown-linux-musl' if codex_arch.stdout in ['aarch64', 'arm64'] else 'x86_64-unknown-linux-musl' }}"
+  when: not codex_bin_stat.stat.exists
+
+- name: Fetch latest Codex release metadata
+  ansible.builtin.uri:
+    url: https://api.github.com/repos/openai/codex/releases/latest
+    return_content: true
+    headers:
+      Accept: application/vnd.github+json
+      User-Agent: workstation-kubuntu-ansible
+  register: codex_release
+  when: not codex_bin_stat.stat.exists
+  check_mode: false
+
+- name: Set Codex release facts
+  ansible.builtin.set_fact:
+    codex_version: "{{ codex_release.json.tag_name | regex_replace('^rust-v', '') }}"
+    codex_asset: "codex-package-{{ codex_target }}.tar.gz"
+    codex_release_dir: "{{ HOME }}/.codex/packages/standalone/releases/{{ codex_release.json.tag_name | regex_replace('^rust-v', '') }}"
+  when: not codex_bin_stat.stat.exists
+
+- name: Ensure Codex standalone directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - "{{ HOME }}/.local/bin"
+    - "{{ codex_release_dir }}"
+  when: not codex_bin_stat.stat.exists
+
+- name: Download, verify, and extract Codex standalone release
+  ansible.builtin.shell: |
+    set -euo pipefail
+    tmp_dir="$(mktemp -d)"
+    trap 'rm -rf "$tmp_dir"' EXIT
+    base_url="https://github.com/openai/codex/releases/download/rust-v{{ codex_version }}"
+    curl -fsSL "$base_url/{{ codex_asset }}" -o "$tmp_dir/{{ codex_asset }}"
+    curl -fsSL "$base_url/codex-package_SHA256SUMS" -o "$tmp_dir/SHA256SUMS"
+    (cd "$tmp_dir" && grep "  {{ codex_asset }}$" SHA256SUMS | sha256sum -c -)
+    tar -xzf "$tmp_dir/{{ codex_asset }}" -C "{{ codex_release_dir }}"
+    chmod 0755 "{{ codex_release_dir }}/bin/codex"
+    [ -f "{{ codex_release_dir }}/bin/codex-code-mode-host" ] && chmod 0755 "{{ codex_release_dir }}/bin/codex-code-mode-host" || true
+    [ -f "{{ codex_release_dir }}/codex-path/rg" ] && chmod 0755 "{{ codex_release_dir }}/codex-path/rg" || true
+  args:
+    executable: /bin/bash
+    creates: "{{ codex_release_dir }}/bin/codex"
+  when: not codex_bin_stat.stat.exists
+
+- name: Symlink current Codex standalone release
+  ansible.builtin.file:
+    src: "{{ codex_release_dir }}"
+    dest: "{{ HOME }}/.codex/packages/standalone/current"
+    state: link
+    force: true
+  when: not codex_bin_stat.stat.exists
+
+- name: Symlink Codex binary into ~/.local/bin
+  ansible.builtin.file:
+    src: "{{ HOME }}/.codex/packages/standalone/current/bin/codex"
+    dest: "{{ HOME }}/.local/bin/codex"
+    state: link
+    force: true
+  when: not codex_bin_stat.stat.exists

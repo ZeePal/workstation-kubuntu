@@ -1,0 +1,5 @@
+# Verify Codex CLI standalone installation
+assert_cmd codex
+assert_file "${HOME}/.local/bin/codex"
+assert_dir "${HOME}/.codex/packages/standalone"
+assert_output_contains "." codex --version

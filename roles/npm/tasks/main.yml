@@ -1,9 +1,10 @@
 - name: Install npm packages
   become: true
   become_user: "{{ USER }}"
+  environment:
+    npm_config_prefix: "{{ HOME }}/.npm-global"
   npm_global:
     name:
-      - '@openai/codex@0'
       - '@earendil-works/pi-coding-agent@1'
       - vite-plus@1
       - pnpm@12
