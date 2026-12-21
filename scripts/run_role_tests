@@ -124,6 +124,7 @@ collect_role_dirs() {
         [[ -d "$dir" ]] || continue
         role="$(basename "$dir")"
         [[ "$role" == .* ]] && continue
+        [[ -e "${dir}disabled" ]] && continue
         [[ -d "${dir}tests" ]] && printf '%s\n' "$role"
     done | sort
 }

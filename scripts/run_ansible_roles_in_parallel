@@ -78,14 +78,17 @@ def main():
         ANSIBLE_ENV["ANSIBLE_STDOUT_CALLBACK"] = args.stdout
 
     role_tree = build_role_dependency_tree()
+    disabled_roles = {name for name, role in role_tree.items() if role.disabled}
     if args.role:  # noqa SIM108
         # Take the set of requested roles & remove excluded roles
         roles_to_run = set(args.role) - set(args.exclude)
+        skipped_disabled = set()
     else:
-        # Take the set of all found roles & remove excluded roles
-        roles_to_run = role_tree.keys() - set(args.exclude)
+        # Take the set of all found roles & remove excluded and disabled roles
+        roles_to_run = role_tree.keys() - set(args.exclude) - disabled_roles
+        skipped_disabled = disabled_roles - set(args.exclude)
 
-    run_roles(role_tree, roles_to_run, args)
+    run_roles(role_tree, roles_to_run, args, skipped_disabled)
 
 
 def get_args():
@@ -167,6 +170,7 @@ class Role:
     name: str
     depends_on: set[str] = field(default_factory=set)
     depended_by: set[str] = field(default_factory=set)
+    disabled: bool = False
 
 
 class RoleError(Exception):
@@ -185,7 +189,11 @@ def build_role_dependency_tree():
     for role_dir in ROLES_DIR.iterdir():
         if "." in role_dir.name or not role_dir.is_dir():
             continue
-        roles[role_dir.name] = Role(role_dir.name, depends_on=load_role_depends_on(role_dir))
+        roles[role_dir.name] = Role(
+            role_dir.name,
+            depends_on=load_role_depends_on(role_dir),
+            disabled=(role_dir / "disabled").exists(),
+        )
 
     # Backfill depended_by from depends_on
     for role in roles.values():
@@ -198,7 +206,7 @@ def build_role_dependency_tree():
 
 
 # Run all requested roles in dependency order
-def run_roles(role_tree, roles_to_run, args):
+def run_roles(role_tree, roles_to_run, args, skipped_disabled=()):
     run_start = time()
     errors = []
     roles_running = {}
@@ -214,13 +222,13 @@ def run_roles(role_tree, roles_to_run, args):
             print(f"\n{C_DIM}Waiting on: {waiting_on}{C_RESET}")
             print("\n\n")
         else:
-            print_summary(role_outcomes, time() - run_start, args)
+            print_summary(role_outcomes, time() - run_start, args, skipped_disabled)
             raise RoleError(", ".join(sorted(errors)))
 
         SIGCHLD_RECEIVED.wait(timeout=10)
         check_all_running_roles(role_tree, roles_running, errors, role_outcomes, args)
 
-    print_summary(role_outcomes, time() - run_start, args)
+    print_summary(role_outcomes, time() - run_start, args, skipped_disabled)
     if errors:
         raise RoleError(", ".join(sorted(errors)))
 
@@ -310,21 +318,23 @@ def bucket_role_outcomes(role_outcomes):
     return ok, changed, warned, failed
 
 
-def print_summary(role_outcomes, total_elapsed, args):
+def print_summary(role_outcomes, total_elapsed, args, skipped_disabled=()):
     mode = "CHECK" if args.check else "APPLY"
     change_label = "WOULD CHANGE" if args.check else "CHANGED"
     ok, changed, warned, failed = bucket_role_outcomes(role_outcomes)
+    disabled = sorted(skipped_disabled)
 
     print(f"\n{C_BOLD}=== {mode} SUMMARY ({total_elapsed:.1f}s, {len(role_outcomes)} roles) ==={C_RESET}")
     rows = [
         (C_GREEN, "OK", ok, True),
         (C_YELLOW, change_label, changed, False),
+        (C_DIM, "DISABLED", disabled, False),
         (C_MAGENTA, "WARNINGS", warned, False),
         (C_RED, "FAILED", failed, False),
     ]
     for color, label, items, always_show in rows:
         if items or always_show:
-            print(f"  {color}{label} ({len(items)}){C_RESET}: {', '.join(items) or '-'}")
+            print(f"  {color}{label} ({len(items)}){C_RESET}: {' '.join(items) or '-'}")
 
 
 def mark_role_as_finished(role_tree, parent_role):
