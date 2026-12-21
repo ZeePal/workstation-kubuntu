@@ -1,5 +1,5 @@
-# Verify cargo-binstall and all managed Cargo CLI binaries execute
-for cmd in cargo-binstall starship delta fd exa tldr stylua cargo-sweep; do
+# Verify all managed Cargo CLI binaries execute
+for cmd in starship delta fd exa tldr stylua cargo-sweep; do
     assert_cmd "$cmd"
 done
 

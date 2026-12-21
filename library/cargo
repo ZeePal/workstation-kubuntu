@@ -119,11 +119,7 @@ def plan_updates(module: AnsibleModule, resolved: list[dict[str, Any]]) -> tuple
 
 
 def install_packages(run, bin_path: str, specs: list[str]):
-    """Install/update crates using cargo-binstall if available, else cargo install."""
-    binstall_path = os.path.expanduser("~/.cargo/bin/cargo-binstall")
-    if os.path.exists(binstall_path):
-        # Prefer prebuilt binaries via cargo-binstall (falls back to cargo install --locked automatically)
-        return run([bin_path, "binstall", "--no-confirm", "--locked"] + specs, check_rc=True)
+    """Install/update crates from crates.io source via cargo install --locked."""
     return run([bin_path, "install", "--locked"] + specs, check_rc=True)
 
 
