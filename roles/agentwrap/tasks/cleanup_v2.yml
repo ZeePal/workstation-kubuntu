@@ -1,0 +1,101 @@
+# Temporary migration cleanup for agentwrap v2 artifacts.
+# Safe to delete this file (and its import in tasks/main.yml) once all workstations are on v3.
+
+- name: Check for legacy agentwrap v2 systemd unit
+  stat:
+    path: /etc/systemd/system/agentwrap-egress.service
+  check_mode: false
+  register: agentwrap_v2_service_stat
+
+- name: Stop and disable legacy agentwrap v2 egress service
+  ansible.builtin.systemd_service:
+    name: agentwrap-egress.service
+    enabled: false
+    state: stopped
+  when: agentwrap_v2_service_stat.stat.exists
+
+- name: Remove legacy agentwrap v2 systemd unit
+  file:
+    path: /etc/systemd/system/agentwrap-egress.service
+    state: absent
+  register: agentwrap_v2_unit_removed
+
+- name: Reload systemd daemon after removing legacy agentwrap v2 unit
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: agentwrap_v2_unit_removed.changed # noqa: no-handler
+
+- name: Check for legacy agentwrap v2 network namespace
+  stat:
+    path: /run/netns/agentwrap-egress
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  check_mode: false
+  register: agentwrap_v2_netns_stat
+
+- name: Remove legacy agentwrap v2 network namespace and veth pair
+  shell: |
+    set -euo pipefail
+    ip link del awhost0 2>/dev/null || true
+    ip netns del agentwrap-egress
+  args:
+    executable: /bin/bash
+  changed_when: true
+  register: agentwrap_v2_netns_removed
+  when: agentwrap_v2_netns_stat.stat.exists
+
+- name: Remove legacy agentwrap v2 files and directories
+  file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/netns/agentwrap-egress
+    - /opt/agentwrap
+    - /usr/local/bin/agentwrap
+    - /usr/local/bin/agentwrap-root
+    - /usr/local/bin/agentwrap-unroot
+    - /usr/local/bin/agentwrap-bwrap
+
+- name: Check for existing /etc/sudoers.d/agentwrap
+  stat:
+    path: /etc/sudoers.d/agentwrap
+  check_mode: false
+  register: agentwrap_sudoers_stat
+
+- name: Read existing /etc/sudoers.d/agentwrap to detect legacy v2 policy
+  slurp:
+    path: /etc/sudoers.d/agentwrap
+  check_mode: false
+  register: agentwrap_sudoers_content
+  when: agentwrap_sudoers_stat.stat.exists
+
+# Remove v2 sudoers before installing the v3 .deb so dpkg installs the v3 conffile cleanly.
+- name: Remove legacy agentwrap v2 sudoers policy
+  file:
+    path: /etc/sudoers.d/agentwrap
+    state: absent
+  when: >-
+    agentwrap_sudoers_stat.stat.exists
+    and ('/usr/local/bin/agentwrap-root' in (agentwrap_sudoers_content.content | b64decode))
+
+- name: Check for existing /etc/nftables.d/agentwrap.nft
+  stat:
+    path: /etc/nftables.d/agentwrap.nft
+  check_mode: false
+  register: agentwrap_nft_stat
+
+- name: Read existing /etc/nftables.d/agentwrap.nft to detect legacy v2 ruleset
+  slurp:
+    path: /etc/nftables.d/agentwrap.nft
+  check_mode: false
+  register: agentwrap_nft_content
+  when: agentwrap_nft_stat.stat.exists
+
+- name: Remove legacy agentwrap v2 nftables ruleset
+  file:
+    path: /etc/nftables.d/agentwrap.nft
+    state: absent
+  when: >-
+    agentwrap_nft_stat.stat.exists
+    and ('table inet agentwrap' not in (agentwrap_nft_content.content | b64decode))

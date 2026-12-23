@@ -114,6 +114,7 @@
       - stow
       - wifi-qr
       - bubblewrap
+      - fakeroot
       - nftables
       - hyperfine
       - libseccomp-dev

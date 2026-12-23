@@ -1,0 +1,40 @@
+- name: Ensure agentwrap build output directory exists
+  file:
+    path: "{{ agentwrap_build_output_dir }}"
+    state: directory
+    mode: '0755'
+
+- name: Find stale agentwrap Debian packages in build output
+  find:
+    paths: "{{ agentwrap_build_output_dir }}"
+    patterns:
+      - "agentwrap_*_{{ agentwrap_arch.stdout }}.deb"
+      - "agentwrap_*_{{ agentwrap_arch.stdout }}.deb.sha256"
+  register: agentwrap_stale_debs
+
+- name: Remove stale agentwrap Debian packages from build output
+  file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ agentwrap_stale_debs.files }}"
+
+- name: Build agentwrap Debian package from local repository
+  command:
+    argv:
+      - ./packaging/build-deb.sh
+    chdir: "{{ agentwrap_repo_dir }}"
+  environment: "{{ agentwrap_user_env }}"
+  changed_when: true
+
+- name: Locate built agentwrap Debian package
+  find:
+    paths: "{{ agentwrap_build_output_dir }}"
+    patterns: "agentwrap_*_{{ agentwrap_arch.stdout }}.deb"
+  register: agentwrap_built_debs
+
+- name: Verify that exactly one agentwrap Debian package was built
+  assert:
+    that: agentwrap_built_debs.files | length == 1
+    fail_msg: >-
+      Expected exactly one agentwrap_*_{{ agentwrap_arch.stdout }}.deb in
+      {{ agentwrap_build_output_dir }}, found {{ agentwrap_built_debs.files | length }}.

@@ -1,0 +1,43 @@
+- name: Create agentwrap repo parent folder
+  file:
+    state: directory
+    path: "{{ HOME }}/git/ZeePal/"
+    mode: ug=rwx,o=rx
+
+- name: Check if agentwrap repository already exists
+  stat:
+    path: "{{ agentwrap_repo_dir }}/.git"
+  check_mode: false
+  register: agentwrap_repo_stat
+
+- name: Shallow-clone ZeePal agentwrap repository
+  git:
+    repo: "{{ agentwrap_repo_https_url }}"
+    dest: "{{ agentwrap_repo_dir }}"
+    version: "{{ agentwrap_repo_branch }}"
+    depth: 1
+    single_branch: true
+    clone: true
+    update: false
+  when: not agentwrap_repo_stat.stat.exists
+
+- name: Check existing agentwrap git remotes
+  command:
+    argv:
+      - git
+      - -C
+      - "{{ agentwrap_repo_dir }}"
+      - remote
+  register: agentwrap_git_remotes
+  changed_when: false
+  check_mode: false
+  when: agentwrap_repo_stat.stat.exists
+
+- name: Switch agentwrap origin to SSH
+  git_remote_url:
+    repo: "{{ agentwrap_repo_dir }}"
+    url: "{{ agentwrap_repo_ssh_url }}"
+  when: >-
+    (not agentwrap_repo_stat.stat.exists
+      or 'origin' in (agentwrap_git_remotes.stdout_lines | default([])))
+    and lookup('ansible.builtin.env', 'ZP_WORKSTATION') != 'work'

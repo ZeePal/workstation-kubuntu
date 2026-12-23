@@ -1,0 +1,8 @@
+agentwrap_repo_https_url: https://github.com/ZeePal/agentwrap.git
+agentwrap_repo_ssh_url: git@github.com:ZeePal/agentwrap.git
+agentwrap_repo_branch: main
+agentwrap_repo_dir: "{{ HOME }}/git/ZeePal/agentwrap"
+agentwrap_build_output_dir: "{{ agentwrap_repo_dir }}/dist"
+agentwrap_build_stamp_path: /var/lib/agentwrap-source.sha256
+agentwrap_user_env:
+  PATH: "{{ HOME }}/.cargo/bin:{{ lookup('ansible.builtin.env', 'PATH') }}"

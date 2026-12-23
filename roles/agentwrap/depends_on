@@ -1,2 +1,4 @@
 apt
 bwrap
+dotfiles
+rust

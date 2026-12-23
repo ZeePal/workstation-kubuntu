@@ -2,3 +2,12 @@
 # Override with your VPN NIC on work workstations.
 agentwrap_allowed_uplinks: >-
   {{ ['enp0s3'] if lookup('ansible.builtin.env', 'ZP_TEST_MODE') == 'true' else ['wlp58s0'] }}
+
+# Host-bridge TCP ports on 169.254.100.1 allowed from the isolated sandbox netns (53 always included).
+agentwrap_allowed_host_tcp_ports:
+  - "4100"       # t3code mcp
+  - "4101"       # t3code dev mcp
+  - "4110-4999"  # pinhole-mcp
+
+# Optional non-loopback host NIC TCP ports allowed from the isolated sandbox netns.
+agentwrap_allowed_any_host_ip_tcp_ports: []

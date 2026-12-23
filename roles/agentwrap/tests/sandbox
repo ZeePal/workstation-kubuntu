@@ -1,8 +1,29 @@
-# Verify live bubblewrap + netns + nftables sandbox behavior from a clean git workspace
+# Verify agentwrap v3 package, host activation, v2 cleanup, profile checks, and live sandbox behavior.
+assert_dir "${HOME}/git/ZeePal/agentwrap/.git"
+assert_file /var/lib/agentwrap-source.sha256
+assert_dpkg_installed agentwrap
+assert_cmd agentwrap
+assert_cmd agentwrap-test
+assert_service_active agentwrap-netns.service
+assert_service_active nftables.service
+
+# Confirm legacy agentwrap v2 artifacts are gone.
+for legacy in \
+    /opt/agentwrap \
+    /usr/local/bin/agentwrap \
+    /etc/systemd/system/agentwrap-egress.service \
+    /run/netns/agentwrap-egress; do
+    [[ ! -e "$legacy" ]] || fail "legacy agentwrap v2 path still exists: ${legacy}"
+done
+
+# Validate system and user profiles (including ~/.config/agentwrap if stowed).
+agentwrap --check
+
+# Run full unprivileged bypass suite from a clean git workspace
 # (guestcontrol starts with PWD=/, which agentwrap cannot bind as a writable workspace).
 workdir="$(mktemp -d)"
 trap 'rm -rf "$workdir"' EXIT
 git -C "$workdir" init -q
 cd "$workdir"
 
-/opt/agentwrap/bin/agentwrap-test
+agentwrap-test --no-color

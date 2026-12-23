@@ -1,194 +1,296 @@
-- name: Create agentwrap folders
-  file:
-    state: directory
-    path: "{{ item }}"
+- name: Detect Debian package architecture
+  command: dpkg --print-architecture
+  register: agentwrap_arch
+  changed_when: false
+  check_mode: false
+
+- name: Ensure ZeePal agentwrap repository checkout is present
+  import_tasks: repo.yml
+  become: true
+  become_user: "{{ USER }}"
+
+- name: Check if the agentwrap Debian package is installed
+  command: dpkg-query -W -f='${Status}\n' agentwrap
+  register: agentwrap_dpkg_status
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# Handles both committed repos (HEAD + dirty/untracked diff) and pre-initial-commit checkouts (unborn HEAD).
+- name: Compute agentwrap source tree fingerprint
+  shell: |
+    set -euo pipefail
+    {
+      printf 'arch:%s\n' "{{ agentwrap_arch.stdout }}"
+      if git rev-parse --verify HEAD >/dev/null 2>&1; then
+        git rev-parse HEAD
+        git status --porcelain=v1 -z | tr '\0' '\n'
+        git diff HEAD --binary
+      else
+        printf 'unborn-head\n'
+        git status --porcelain=v1 -z | tr '\0' '\n'
+        while IFS= read -r -d '' f; do
+          [[ -f "$f" || -L "$f" ]] && sha256sum -- "$f"
+        done < <(git ls-files -z | sort -z)
+      fi
+      while IFS= read -r -d '' f; do
+        [[ -f "$f" || -L "$f" ]] && sha256sum -- "$f"
+      done < <(git ls-files --others --exclude-standard -z | sort -z)
+    } | sha256sum | awk '{print $1}'
+  args:
+    chdir: "{{ agentwrap_repo_dir }}"
+    executable: /bin/bash
+  become: true
+  become_user: "{{ USER }}"
+  register: agentwrap_source_fingerprint
+  changed_when: false
+  check_mode: false
+  when: agentwrap_repo_stat.stat.exists or not ansible_check_mode
+
+- name: Check for installed agentwrap source fingerprint stamp
+  stat:
+    path: "{{ agentwrap_build_stamp_path }}"
+  check_mode: false
+  register: agentwrap_build_stamp
+
+- name: Read installed agentwrap source fingerprint stamp
+  slurp:
+    path: "{{ agentwrap_build_stamp_path }}"
+  check_mode: false
+  register: agentwrap_build_stamp_content
+  when: agentwrap_build_stamp.stat.exists
+
+- name: Determine whether agentwrap needs to be built and installed
+  set_fact:
+    agentwrap_needs_build: >-
+      {{
+        (not agentwrap_repo_stat.stat.exists and ansible_check_mode)
+        or (agentwrap_dpkg_status.rc != 0)
+        or (agentwrap_dpkg_status.stdout != 'install ok installed')
+        or (not agentwrap_build_stamp.stat.exists)
+        or (
+          (agentwrap_source_fingerprint.stdout | default(''))
+          != (agentwrap_build_stamp_content.content | b64decode | trim)
+        )
+      }}
+
+- name: Report planned agentwrap build and installation in check mode
+  debug:
+    msg: >-
+      Would build and install agentwrap ({{ agentwrap_arch.stdout }})
+      from {{ agentwrap_repo_dir }}.
+  changed_when: true
+  when: ansible_check_mode and agentwrap_needs_build
+
+- name: Remove legacy agentwrap v2 installation
+  import_tasks: cleanup_v2.yml
+
+- name: Build agentwrap Debian package as workstation user
+  include_tasks:
+    file: build.yml
+    apply:
+      become: true
+      become_user: "{{ USER }}"
+  when: agentwrap_needs_build and not ansible_check_mode
+
+# apt module skips local .deb installation when the version matches the installed package.
+- name: Install built agentwrap Debian package  # noqa: command-instead-of-module
+  command:
+    argv:
+      - apt-get
+      - install
+      - -y
+      - --reinstall
+      - --allow-downgrades
+      - -o
+      - Dpkg::Options::=--force-confdef
+      - -o
+      - Dpkg::Options::=--force-confold
+      - --
+      - "{{ agentwrap_built_debs.files[0].path }}"
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+  changed_when: true
+  when: agentwrap_needs_build and not ansible_check_mode
+
+- name: Record installed agentwrap source fingerprint
+  copy:
+    content: "{{ agentwrap_source_fingerprint.stdout }}\n"
+    dest: "{{ agentwrap_build_stamp_path }}"
     owner: root
     group: root
-    mode: u=rwx,go=rx
-  loop:
-    - /opt/agentwrap
-    - /opt/agentwrap/bin
-    - /etc/nftables.d
-    - /etc/NetworkManager/conf.d
-    - /etc/systemd/resolved.conf.d
-    - /etc/netns/agentwrap-egress
+    mode: '0644'
+  when: agentwrap_needs_build and not ansible_check_mode
 
-# Bind destinations must exist before mounting the read-only synthetic root.
-- name: Create protected synthetic root mountpoints
-  ansible.builtin.file:
-    path: "/opt/agentwrap/rootfs/{{ item }}"
+
+- name: Ensure agentwrap system group exists
+  group:
+    name: agentwrap
+    system: true
+    state: present
+  register: agentwrap_group
+
+- name: Add workstation user to agentwrap group
+  user:
+    name: "{{ USER }}"
+    groups: agentwrap
+    append: true
+  when: not (ansible_check_mode and agentwrap_group.changed)
+
+- name: Ensure /tmp/agentwrap sticky root directory exists
+  file:
+    path: /tmp/agentwrap
+    state: directory
+    owner: root
+    group: root
+    mode: '1777'
+
+- name: Ensure agentwrap host configuration directories exist
+  file:
+    path: "{{ item }}"
     state: directory
     owner: root
     group: root
     mode: '0755'
   loop:
-    - ''
-    - usr
-    - lib
-    - lib64
-    - bin
-    - sbin
-    - proc
-    - dev
-    - tmp
-    - run
-    - etc
-    - home
-    - "home/{{ USER }}"
-    - etc/alternatives
-    - etc/ssl
-    - etc/ssl/certs
-    - etc/ca-certificates
-    - etc/fonts
-    - opt
-    - opt/T3 Code (Beta)
+    - /etc/netns
+    - /etc/netns/agentwrap
+    - /etc/nftables.d
+    - /etc/NetworkManager/conf.d
+    - /etc/systemd/resolved.conf.d
 
-- name: Create protected synthetic root file mountpoints
-  ansible.builtin.copy:
-    content: ''
-    dest: "/opt/agentwrap/rootfs/etc/{{ item }}"
+- name: Check whether packaged agentwrap templates are installed
+  stat:
+    path: /usr/share/agentwrap/templates
+  check_mode: false
+  register: agentwrap_templates_stat
+
+- name: Install agentwrap NetworkManager config from package template
+  copy:
+    src: /usr/share/agentwrap/templates/NetworkManager/agentwrap.conf
+    dest: /etc/NetworkManager/conf.d/agentwrap.conf
+    remote_src: true
     owner: root
     group: root
     mode: '0644'
-  loop:
-    - resolv.conf
-    - hosts
-    - passwd
-    - group
-    - localtime
+  register: agentwrap_nm_config
+  when: agentwrap_templates_stat.stat.exists
 
-- name: Install agentwrap core config file
+- name: Install agentwrap netns resolv.conf from package template
   copy:
-    src: "{{ role_path }}/files/opt/agentwrap/agentwrap.conf"
-    dest: /opt/agentwrap/agentwrap.conf
+    src: /usr/share/agentwrap/templates/netns/resolv.conf
+    dest: /etc/netns/agentwrap/resolv.conf
+    remote_src: true
     owner: root
     group: root
-    mode: u=rw,go=r
-  register: agentwrap_core_config_file
+    mode: '0644'
+  when: agentwrap_templates_stat.stat.exists
 
-- name: Install agentwrap build source file
+- name: Install agentwrap systemd-resolved config from package template
   copy:
-    src: "{{ role_path }}/files/opt/agentwrap/agentwrap-seccomp.c"
-    dest: /opt/agentwrap/agentwrap-seccomp.c
+    src: /usr/share/agentwrap/templates/resolved/agentwrap.conf
+    dest: /etc/systemd/resolved.conf.d/agentwrap.conf
+    remote_src: true
     owner: root
     group: root
-    mode: u=rw,go=r
-  register: agentwrap_build_source_file
+    mode: '0644'
+  register: agentwrap_resolved_config
+  when: agentwrap_templates_stat.stat.exists
 
-- name: Install agentwrap network config files
+- name: Install host /etc/nftables.conf from package template
   copy:
-    src: "{{ role_path }}/files/{{ item }}"
-    dest: "/{{ item }}"
+    src: /usr/share/agentwrap/templates/nftables/nftables.conf.example
+    dest: /etc/nftables.conf
+    remote_src: true
     owner: root
     group: root
-    mode: u=rw,go=r
-  loop:
-    - etc/nftables.conf
-    - etc/systemd/resolved.conf.d/agentwrap.conf
-    - etc/netns/agentwrap-egress/resolv.conf
-  register: agentwrap_network_config_files
+    mode: '0644'
+  register: agentwrap_nft_conf
+  when: agentwrap_templates_stat.stat.exists
 
-- name: Install agentwrap NetworkManager config
-  copy:
-    src: "{{ role_path }}/files/etc/NetworkManager/conf.d/agentwrap.conf"
-    dest: /etc/NetworkManager/conf.d/agentwrap.conf
-    owner: root
-    group: root
-    mode: u=rw,go=r
-  register: agentwrap_nm_config_file
+- name: Read packaged agentwrap nftables template
+  slurp:
+    path: /usr/share/agentwrap/templates/nftables/agentwrap.nft.tmpl
+  check_mode: false
+  register: agentwrap_nft_template
+  when: agentwrap_templates_stat.stat.exists
 
-- name: Install agentwrap nftables rules
-  template:
-    src: etc/nftables.d/agentwrap.nft.j2
-    dest: /etc/nftables.d/agentwrap.nft
-    owner: root
-    group: root
-    mode: u=rw,go=r
-  register: agentwrap_nft_rules
-
-- name: Check installed agentwrap seccomp helper
-  stat:
-    path: /opt/agentwrap/bin/agentwrap-seccomp
-  register: agentwrap_seccomp_helper
-
-- name: Build agentwrap seccomp helper
-  shell: >-
-    set -euo pipefail &&
-    cc -O2 -Wall -Wextra $(pkg-config --cflags libseccomp)
-    -o /opt/agentwrap/bin/agentwrap-seccomp
-    /opt/agentwrap/agentwrap-seccomp.c
-    $(pkg-config --libs libseccomp)
-  args:
-    executable: /bin/bash
-  when: agentwrap_build_source_file.changed or not agentwrap_seccomp_helper.stat.exists
-
-- name: Install agentwrap egress helper binaries
-  copy:
-    src: "{{ role_path }}/files/{{ item }}"
-    dest: "/{{ item }}"
-    owner: root
-    group: root
-    mode: u=rwx,go=rx
-  loop:
-    - opt/agentwrap/bin/agentwrap-egress-init
-    - opt/agentwrap/bin/agentwrap-egress-reset
-  register: agentwrap_egress_helper_binaries
-
-- name: Install agentwrap non-egress helper binaries
-  copy:
-    src: "{{ role_path }}/files/{{ item }}"
-    dest: "/{{ item }}"
-    owner: root
-    group: root
-    mode: u=rwx,go=rx
-  loop:
-    - opt/agentwrap/bin/agentwrap-check
-    - opt/agentwrap/bin/agentwrap-test
-  register: agentwrap_helper_binaries
-
-- name: Install agentwrap launch binaries
-  copy:
-    src: "{{ role_path }}/files/{{ item }}"
-    dest: "/{{ item }}"
-    owner: root
-    group: root
-    mode: u=rwx,go=rx
-  loop:
-    - usr/local/bin/agentwrap
-    - usr/local/bin/agentwrap-root
-    - usr/local/bin/agentwrap-unroot
-    - usr/local/bin/agentwrap-bwrap
-  register: agentwrap_launch_binaries
-
-- name: Install agentwrap sudoers policy
+- name: Render agentwrap nftables ruleset from package template
+  vars:
+    _uplinks_expr: "{{ agentwrap_allowed_uplinks | map('to_json') | join(', ') }}"
+    _host_tcp_ports: "{{ ['53'] + (agentwrap_allowed_host_tcp_ports | map('string') | reject('equalto', '53') | list) }}"
+    _host_tcp_expr: "{{ _host_tcp_ports | join(', ') ~ ',' }}"
+    _any_host_tcp_line: >-
+      {{
+        ('        elements = { ' ~ (agentwrap_allowed_any_host_ip_tcp_ports | map('string') | join(', ')) ~ ' }')
+        if (agentwrap_allowed_any_host_ip_tcp_ports | length > 0)
+        else ''
+      }}
   copy:
     content: >-
       {{
-        lookup('ansible.builtin.file', role_path ~ '/files/etc/sudoers.d/agentwrap')
-        | regex_replace('^USER ', USER ~ ' ', multiline=True)
+        (agentwrap_nft_template.content | b64decode)
+        | replace('@ALLOWED_UPLINKS@', _uplinks_expr)
+        | replace('@ALLOWED_HOST_TCP_PORTS@', _host_tcp_expr)
+        | replace('@ALLOWED_ANY_HOST_IP_TCP_PORTS_LINE@', _any_host_tcp_line)
       }}
-    dest: /etc/sudoers.d/agentwrap
+    dest: /etc/nftables.d/agentwrap.nft
     owner: root
     group: root
-    mode: u=r,g=r,o=
-    validate: /usr/sbin/visudo -cf %s
+    mode: '0644'
+    validate: /usr/sbin/nft -c -f %s
+  register: agentwrap_nft_rules
+  when: agentwrap_templates_stat.stat.exists
 
-- name: Install agentwrap egress systemd unit
-  copy:
-    src: "{{ role_path }}/files/etc/systemd/system/agentwrap-egress.service"
-    dest: /etc/systemd/system/agentwrap-egress.service
-    owner: root
-    group: root
-    mode: u=rw,go=r
-  register: agentwrap_systemd_unit
+- name: Reload NetworkManager service
+  ansible.builtin.systemd_service:
+    name: NetworkManager.service
+    state: reloaded
+  when: agentwrap_nm_config.changed # noqa: no-handler
+
+- name: Unmanage existing agentwrap interface in NetworkManager
+  shell: |
+    set -euo pipefail
+    if ip link show dev awhost0 >/dev/null 2>&1; then
+      nmcli device set awhost0 managed no
+    fi
+  args:
+    executable: /bin/bash
+  changed_when: false
+  when: agentwrap_nm_config.changed # noqa: no-handler
+
+- name: Ensure agentwrap-netns service is enabled and started
+  ansible.builtin.systemd_service:
+    name: agentwrap-netns.service
+    enabled: true
+    state: started
+    daemon_reload: true
+  register: agentwrap_netns_service
+  when: agentwrap_templates_stat.stat.exists
+
+- name: Reload agentwrap-netns service after package update
+  ansible.builtin.systemd_service:
+    name: agentwrap-netns.service
+    state: reloaded
+    daemon_reload: true
+  when: agentwrap_needs_build and not ansible_check_mode and not (agentwrap_netns_service.changed | default(false))
+
+- name: Restart systemd-resolved service
+  ansible.builtin.systemd_service:
+    name: systemd-resolved.service
+    state: restarted
+  when: >-
+    (agentwrap_resolved_config.changed | default(false))
+    or (agentwrap_netns_service.changed | default(false))
+    or (agentwrap_v2_netns_removed.changed | default(false))
 
 - name: Validate nftables configuration
   command:
     cmd: nft -c -f /etc/nftables.conf
   changed_when: false
-  when: agentwrap_network_config_files.changed or agentwrap_nft_rules.changed
+  when: (agentwrap_nft_conf.changed | default(false)) or (agentwrap_nft_rules.changed | default(false))
 
-- name: Ensure nftables service is enabled
+- name: Ensure nftables service is enabled and started
   ansible.builtin.systemd_service:
     name: nftables.service
     enabled: true
@@ -198,36 +300,37 @@
   ansible.builtin.systemd_service:
     name: nftables.service
     state: reloaded
-  when: agentwrap_network_config_files.changed or agentwrap_nft_rules.changed
+  when: (agentwrap_nft_conf.changed | default(false)) or (agentwrap_nft_rules.changed | default(false))
 
-- name: Ensure agentwrap egress service is enabled
-  ansible.builtin.systemd_service:
-    name: agentwrap-egress.service
-    enabled: true
-    state: started
-    daemon_reload: true
-
-- name: Reload agentwrap egress service
-  ansible.builtin.systemd_service:
-    name: agentwrap-egress.service
-    state: reloaded
-    daemon_reload: true
-  when: agentwrap_systemd_unit.changed or agentwrap_core_config_file.changed or agentwrap_egress_helper_binaries.changed
-
-- name: Reload NetworkManager service
-  ansible.builtin.systemd_service:
-    name: NetworkManager.service
-    state: reloaded
-  when: agentwrap_nm_config_file.changed
-
-- name: Unmanage existing agentwrap interface in NetworkManager
+- name: Verify host agentwrap TCB, drift, and security posture
   command:
-    cmd: nmcli device set awhost0 managed no
+    argv:
+      - /usr/bin/agentwrap-check
+      - --no-color
   changed_when: false
-  when: agentwrap_nm_config_file.changed
+  when: not ansible_check_mode
 
-- name: Restart systemd-resolved service
-  ansible.builtin.systemd_service:
-    name: systemd-resolved.service
-    state: restarted
-  when: agentwrap_network_config_files.changed or agentwrap_nft_rules.changed
+# Git clones (umask 0002) and VM shared-folder syncs can leave stowed user configs group-writable,
+# which agentwrap intentionally rejects (fail closed).
+- name: Resolve user agentwrap config directory
+  command:
+    argv:
+      - realpath
+      - -e
+      - "{{ HOME }}/.config/agentwrap"
+  become: true
+  become_user: "{{ USER }}"
+  register: agentwrap_user_config_dir
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Ensure user agentwrap config is not group- or world-writable
+  file:
+    path: "{{ agentwrap_user_config_dir.stdout }}"
+    state: directory
+    recurse: true
+    mode: go-w
+  become: true
+  become_user: "{{ USER }}"
+  when: agentwrap_user_config_dir.rc == 0
