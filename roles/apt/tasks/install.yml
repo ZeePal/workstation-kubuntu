@@ -129,6 +129,9 @@
       - libgbm1
       - xclip
 
+      # Headless Wayland/XWayland GPU rendering for agentwrap sandboxes
+      - weston
+
       # Hardware & system health monitoring
       - libnotify-bin
       - nvme-cli

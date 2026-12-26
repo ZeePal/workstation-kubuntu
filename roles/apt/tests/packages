@@ -1,5 +1,5 @@
 # Verify core apt-managed CLI tools and external deb822 repos are healthy
-for cmd in jq rg fzf node terraform gh bwrap nft gcloud docker granted shellcheck shfmt curl git; do
+for cmd in jq rg fzf node terraform gh bwrap nft weston gcloud docker granted shellcheck shfmt curl git; do
     assert_cmd "$cmd"
 done
 
