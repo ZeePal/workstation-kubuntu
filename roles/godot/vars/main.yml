@@ -1,0 +1,8 @@
+# Installed directly at /usr/local/bin/godot (root-owned, no /opt symlink) so
+# agentwrap profiles exposing /usr and ~/.local/bin can execute it cleanly.
+godot_repo: godotengine/godot
+godot_major_version: 4
+godot_arch_map:
+  amd64: x86_64
+  arm64: arm64
+godot_binary_path: /usr/local/bin/godot

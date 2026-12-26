@@ -1,0 +1,89 @@
+- name: Detect Debian package architecture
+  ansible.builtin.command: dpkg --print-architecture
+  register: godot_arch
+  changed_when: false
+  check_mode: false
+
+- name: Require a supported Godot Linux architecture
+  ansible.builtin.assert:
+    that: godot_arch.stdout in godot_arch_map
+    fail_msg: "No Godot Linux build mapping configured for architecture {{ godot_arch.stdout }}."
+
+- name: Check latest Godot 4.x stable release on GitHub
+  github_release:
+    repo: "{{ godot_repo }}"
+    major: "{{ godot_major_version }}"
+    asset_pattern: "^Godot_v[0-9]+\\.[0-9]+(?:\\.[0-9]+)?-stable_linux\\.{{ godot_arch_map[godot_arch.stdout] | regex_escape }}\\.zip$"
+  register: godot_release
+  check_mode: false
+
+- name: Validate the Godot release asset digest
+  ansible.builtin.assert:
+    that:
+      - (godot_release.asset.digest | default('')) is match('^sha256:[0-9a-f]{64}\Z')
+    fail_msg: >-
+      GitHub release {{ godot_release.tag_name }} for {{ godot_repo }} is missing a valid
+      SHA-256 asset digest for {{ godot_release.asset.name }}.
+
+- name: Check for an existing Godot binary
+  ansible.builtin.stat:
+    path: "{{ godot_binary_path }}"
+    follow: false
+    get_checksum: false
+  register: godot_binary_stat
+  check_mode: false
+
+- name: Read the installed Godot version
+  ansible.builtin.command:
+    argv:
+      - "{{ godot_binary_path }}"
+      - --version
+  become: true
+  become_user: "{{ USER }}"
+  register: godot_installed_version_cmd
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: >-
+    godot_binary_stat.stat.exists
+    and godot_binary_stat.stat.isreg
+    and godot_binary_stat.stat.executable
+
+- name: Determine whether Godot needs installation or update
+  vars:
+    godot_version_match: >-
+      {{
+        ((godot_installed_version_cmd.stdout | default('')) | trim)
+        | regex_search('^([0-9]+\.[0-9]+(?:\.[0-9]+)?)\.stable\.', '\1')
+      }}
+    godot_installed_raw: "{{ godot_version_match[0] if (godot_version_match is sequence and godot_version_match | length > 0) else '' }}"
+    godot_installed_semver: >-
+      {{
+        (godot_installed_raw ~ '.0')
+        if (godot_installed_raw is match('^[0-9]+\.[0-9]+\Z'))
+        else godot_installed_raw
+      }}
+  ansible.builtin.set_fact:
+    godot_installed_version: "{{ godot_installed_raw }}"
+    godot_up_to_date: >-
+      {{
+        godot_binary_stat.stat.exists
+        and (godot_binary_stat.stat.isreg | default(false))
+        and (godot_binary_stat.stat.executable | default(false))
+        and (godot_installed_version_cmd.rc | default(1)) == 0
+        and (godot_installed_semver | length > 0)
+        and (godot_installed_semver is version(godot_release.version, '>='))
+      }}
+
+- name: Stage and install the verified Godot release
+  ansible.builtin.include_tasks: install.yml
+  when: not ansible_check_mode and not godot_up_to_date
+
+- name: Report the Godot installation in check mode
+  ansible.builtin.debug:
+    msg: >-
+      Would download, verify, and install Godot {{ godot_release.tag_name }}
+      to {{ godot_binary_path }}
+      ({{ 'replacing ' ~ godot_installed_version if godot_installed_version | length > 0 else 'fresh install' }}).
+  changed_when: true
+  when: ansible_check_mode and not godot_up_to_date

@@ -1,0 +1,7 @@
+# Verify Godot 4.x standalone binary is installed root-owned at /usr/local/bin/godot
+assert_cmd godot
+assert_file /usr/local/bin/godot
+assert_executable /usr/local/bin/godot
+[[ ! -L /usr/local/bin/godot ]] || fail "expected regular binary, not symlink: /usr/local/bin/godot"
+[[ "$(stat -c '%u:%g' /usr/local/bin/godot)" == "0:0" ]] || fail "expected root:root ownership on /usr/local/bin/godot"
+assert_output_contains "4." /usr/local/bin/godot --version

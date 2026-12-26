@@ -1,0 +1,38 @@
+- name: Create a private Godot staging directory
+  ansible.builtin.tempfile:
+    state: directory
+  register: godot_staging
+
+- name: Install Godot binary from the verified archive
+  vars:
+    godot_archive_binary: "{{ godot_release.asset.name | regex_replace('\\.zip$', '') }}"
+  block:
+    - name: Download the Godot archive and verify its SHA-256 digest
+      ansible.builtin.get_url:
+        url: "{{ godot_release.asset.browser_download_url }}"
+        dest: "{{ godot_staging.path }}/{{ godot_release.asset.name }}"
+        checksum: "{{ godot_release.asset.digest }}"
+        mode: '0600'
+
+    - name: Extract the Godot executable
+      ansible.builtin.unarchive:
+        src: "{{ godot_staging.path }}/{{ godot_release.asset.name }}"
+        dest: "{{ godot_staging.path }}"
+        remote_src: true
+        include:
+          - "{{ godot_archive_binary }}"
+
+    - name: Install the root-owned Godot executable
+      ansible.builtin.copy:
+        src: "{{ godot_staging.path }}/{{ godot_archive_binary }}"
+        dest: "{{ godot_binary_path }}"
+        remote_src: true
+        follow: false
+        owner: root
+        group: root
+        mode: '0755'
+  always:
+    - name: Remove the Godot staging directory
+      ansible.builtin.file:
+        path: "{{ godot_staging.path }}"
+        state: absent

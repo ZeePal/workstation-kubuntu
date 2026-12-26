@@ -1,7 +1,10 @@
 # Verify core apt-managed CLI tools and external deb822 repos are healthy
-for cmd in jq rg fzf node terraform gh bwrap nft weston gcloud docker granted shellcheck shfmt curl git; do
+for cmd in jq rg fzf node terraform gh bwrap nft weston blender xdotool grim sox gcloud docker granted shellcheck shfmt curl git; do
     assert_cmd "$cmd"
 done
+
+assert_dpkg_installed python3-opencv
+assert_output_contains "." python3 -c "import cv2; print(cv2.__version__)"
 
 for src in commonfate docker google-chrome google-cloud hashicorp nodesource signal virtualbox; do
     assert_file "/etc/apt/sources.list.d/${src}.sources"

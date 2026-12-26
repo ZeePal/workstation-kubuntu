@@ -129,8 +129,13 @@
       - libgbm1
       - xclip
 
-      # Headless Wayland/XWayland GPU rendering for agentwrap sandboxes
+      # Headless 3D/GUI game-dev & visual verification (Wayland/XWayland sandboxes)
       - weston
+      - blender
+      - xdotool
+      - grim
+      - sox
+      - python3-opencv
 
       # Hardware & system health monitoring
       - libnotify-bin
