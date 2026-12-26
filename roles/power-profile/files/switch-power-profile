@@ -7,7 +7,6 @@ if [ ! -r /sys/class/power_supply/AC/online ] || [ "$(cat /sys/class/power_suppl
     if printf '%s\n' "$profiles" | grep -Eq '^[ *]*performance:'; then
         exec /usr/bin/powerprofilesctl set performance
     fi
-    exec /usr/bin/powerprofilesctl set balanced
 fi
 
-exec /usr/bin/powerprofilesctl set power-saver
+exec /usr/bin/powerprofilesctl set balanced
